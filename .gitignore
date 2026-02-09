@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.output/
+.wxt/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

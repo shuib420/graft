@@ -1,0 +1,24 @@
+{
+  "name": "@kt/extension",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kt/core": "workspace:*",
+    "dexie": "^4.3.0",
+    "preact": "^10.25.0",
+    "webtorrent": "^2.8.5"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.9.0",
+    "typescript": "^5.7.0",
+    "vite-plugin-node-polyfills": "^0.25.0",
+    "wxt": "^0.20.0"
+  }
+}
