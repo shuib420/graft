@@ -1,8 +1,10 @@
 import { h } from 'preact';
-import { useState, useEffect, useRef } from 'preact/hooks';
-import type { TreeId, TreeMeta, SearchResult } from '@kt/core';
+import { useState, useEffect, useRef, useCallback } from 'preact/hooks';
+import type { TreeId, TreeMeta, NodeId, Node, SearchResult } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
 import { CreateTreeDialog } from './CreateTreeDialog';
+
+// --- Helpers ---
 
 function timeAgo(timestamp: number): string {
   const seconds = Math.floor((Date.now() - timestamp) / 1000);
@@ -17,19 +19,58 @@ function timeAgo(timestamp: number): string {
   return `${months}mo ago`;
 }
 
-interface TreeListProps {
-  onSelectTree: (treeId: TreeId) => void;
+const contentTypeIcons: Record<string, string> = {
+  text: '\u{1F4C4}',
+  image: '\u{1F5BC}\uFE0F',
+  video: '\u{1F3A5}',
+  audio: '\u{1F3B5}',
+  pdf: '\u{1F4C4}',
+  code: '\u{1F4BB}',
+  social: '\u{1F4AC}',
+  region: '\u{1F4F7}',
+  file: '\u{1F4C1}',
+  note: '\u{1F4DD}',
+};
+
+function getSnipIcon(node: Node): string {
+  if (node.type === 'branch') return '\u{1F4C1}';
+  return contentTypeIcons[node.snip?.contentType ?? 'text'] ?? '\u{1F4C4}';
 }
 
-export function TreeList({ onSelectTree }: TreeListProps) {
+// --- Types ---
+
+interface TreeListProps {
+  onSelectNode: (treeId: TreeId, nodeId: NodeId) => void;
+}
+
+/** Tracks which trees/branches are expanded, and caches loaded nodes per tree */
+interface TreeNodesCache {
+  nodes: Node[];
+  nodeMap: Map<NodeId, Node>;
+}
+
+// --- Component ---
+
+export function TreeList({ onSelectNode }: TreeListProps) {
   const [trees, setTrees] = useState<TreeMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SearchResult[] | null>(
-    null,
-  );
+  const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+
+  // Expanded state: set of "treeId" for expanded trees, "treeId:nodeId" for expanded branches
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+
+  // Cache of loaded nodes per tree
+  const [nodesCache, setNodesCache] = useState<Map<TreeId, TreeNodesCache>>(new Map());
+
+  // Loading state per tree (while fetching nodes)
+  const [loadingTrees, setLoadingTrees] = useState<Set<TreeId>>(new Set());
+
   const searchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keyboard navigation
+  const treeViewRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     loadTrees();
@@ -44,6 +85,57 @@ export function TreeList({ onSelectTree }: TreeListProps) {
     } finally {
       setLoading(false);
     }
+  }
+
+  const loadTreeNodes = useCallback(async (treeId: TreeId) => {
+    if (nodesCache.has(treeId)) return;
+
+    setLoadingTrees((prev) => new Set(prev).add(treeId));
+    try {
+      const nodes = await sendMessage('NODES_BY_TREE', { treeId });
+      const nodeMap = new Map<NodeId, Node>();
+      for (const node of nodes) {
+        nodeMap.set(node.id, node);
+      }
+      setNodesCache((prev) => {
+        const next = new Map(prev);
+        next.set(treeId, { nodes, nodeMap });
+        return next;
+      });
+    } catch (err) {
+      console.error('Failed to load tree nodes:', err);
+    } finally {
+      setLoadingTrees((prev) => {
+        const next = new Set(prev);
+        next.delete(treeId);
+        return next;
+      });
+    }
+  }, [nodesCache]);
+
+  function toggleExpanded(key: string) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  }
+
+  async function handleTreeToggle(treeId: TreeId) {
+    const key = treeId;
+    if (!expanded.has(key)) {
+      // Expanding: load nodes if not cached
+      await loadTreeNodes(treeId);
+    }
+    toggleExpanded(key);
+  }
+
+  function handleBranchToggle(treeId: TreeId, nodeId: NodeId) {
+    toggleExpanded(`${treeId}:${nodeId}`);
   }
 
   function handleSearchInput(value: string) {
@@ -69,275 +161,317 @@ export function TreeList({ onSelectTree }: TreeListProps) {
     }, 200);
   }
 
-  if (showCreate) {
+  function handleTreeViewKeyDown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement;
+    if (!target.classList.contains('tree-item')) return;
+
+    const items = treeViewRef.current?.querySelectorAll('.tree-item');
+    if (!items) return;
+
+    const itemsArray = Array.from(items) as HTMLElement[];
+    const currentIndex = itemsArray.indexOf(target);
+
+    switch (e.key) {
+      case 'ArrowDown': {
+        e.preventDefault();
+        const next = itemsArray[currentIndex + 1];
+        if (next) next.focus();
+        break;
+      }
+      case 'ArrowUp': {
+        e.preventDefault();
+        const prev = itemsArray[currentIndex - 1];
+        if (prev) prev.focus();
+        break;
+      }
+      case 'Enter':
+      case ' ': {
+        e.preventDefault();
+        target.click();
+        break;
+      }
+    }
+  }
+
+  // --- Render helpers ---
+
+  function renderNodeChildren(
+    treeId: TreeId,
+    parentNode: Node,
+    cache: TreeNodesCache,
+  ) {
+    const isExpanded = expanded.has(`${treeId}:${parentNode.id}`);
+    if (!isExpanded) return null;
+
+    const childNodes = parentNode.children
+      .map((id) => cache.nodeMap.get(id))
+      .filter((n): n is Node => n !== undefined);
+
+    if (childNodes.length === 0) return null;
+
     return (
-      <CreateTreeDialog
-        onCreated={() => {
-          setShowCreate(false);
-          loadTrees();
-        }}
-        onCancel={() => setShowCreate(false)}
-      />
+      <ul class="tree-group" role="group">
+        {childNodes.map((child) => renderNode(treeId, child, cache))}
+      </ul>
     );
   }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      {/* Header */}
-      <div
-        style={{
-          padding: '12px 16px',
-          borderBottom: '1px solid #e5e7eb',
-          flexShrink: 0,
-        }}
-      >
-        <h1
-          style={{
-            margin: '0 0 12px',
-            fontSize: '16px',
-            fontWeight: 700,
-            color: '#111827',
+  function renderNode(treeId: TreeId, node: Node, cache: TreeNodesCache) {
+    const isBranch = node.type === 'branch';
+    const hasChildren = isBranch && node.children.length > 0;
+    const branchKey = `${treeId}:${node.id}`;
+    const isExpanded = expanded.has(branchKey);
+
+    return (
+      <li key={node.id} role="treeitem" aria-expanded={isBranch ? isExpanded : undefined}>
+        <div
+          class="tree-item"
+          tabIndex={0}
+          onClick={() => {
+            if (isBranch) {
+              handleBranchToggle(treeId, node.id);
+            } else {
+              onSelectNode(treeId, node.id);
+            }
           }}
         >
-          Knowledge Tree
-        </h1>
+          <span
+            class={`tree-item-toggle${isExpanded ? ' expanded' : ''}${!hasChildren ? ' hidden' : ''}`}
+            onClick={(e: Event) => {
+              if (hasChildren) {
+                e.stopPropagation();
+                handleBranchToggle(treeId, node.id);
+              }
+            }}
+            aria-hidden="true"
+          >
+            {'\u25B6'}
+          </span>
+          <span class="tree-item-icon">
+            {getSnipIcon(node)}
+          </span>
+          <span class={`tree-item-label${isBranch ? ' branch' : ''}`}>
+            {node.title}
+          </span>
+          {isBranch ? (
+            <span class="tree-item-badge">
+              {node.children.length}
+            </span>
+          ) : (
+            <span class="tree-item-meta">
+              {node.snip?.source.domain
+                ? `${node.snip.source.domain} \u00B7 `
+                : ''}
+              {timeAgo(node.updated)}
+            </span>
+          )}
+        </div>
+        {isBranch && renderNodeChildren(treeId, node, cache)}
+      </li>
+    );
+  }
+
+  function renderTreeItem(tree: TreeMeta) {
+    const treeKey = tree.id;
+    const isExpanded = expanded.has(treeKey);
+    const isLoading = loadingTrees.has(tree.id);
+    const cache = nodesCache.get(tree.id);
+
+    // Find root node children when expanded
+    let rootChildren: Node[] = [];
+    let rootNodeId: NodeId | null = null;
+    if (isExpanded && cache) {
+      // Find the root node (parentId === null)
+      for (const node of cache.nodes) {
+        if (node.parentId === null) {
+          rootNodeId = node.id;
+          break;
+        }
+      }
+      if (rootNodeId) {
+        const rootNode = cache.nodeMap.get(rootNodeId);
+        if (rootNode) {
+          rootChildren = rootNode.children
+            .map((id) => cache.nodeMap.get(id))
+            .filter((n): n is Node => n !== undefined);
+        }
+      }
+    }
+
+    return (
+      <li key={tree.id} role="treeitem" aria-expanded={isExpanded}>
+        <div
+          class="tree-item"
+          tabIndex={0}
+          onClick={() => handleTreeToggle(tree.id)}
+        >
+          <span
+            class={`tree-item-toggle${isExpanded ? ' expanded' : ''}`}
+            onClick={(e: Event) => {
+              e.stopPropagation();
+              handleTreeToggle(tree.id);
+            }}
+            aria-hidden="true"
+          >
+            {'\u25B6'}
+          </span>
+          <span class="tree-item-icon">
+            {tree.icon || '\u{1F4C1}'}
+          </span>
+          <span class="tree-item-label branch">
+            {tree.name}
+          </span>
+          {tree.visibility === 'private' && (
+            <span class="tree-item-meta" title="Private">
+              {'\u{1F512}'}
+            </span>
+          )}
+          <span class="tree-item-badge">
+            {tree.snipCount}
+          </span>
+        </div>
+        {isExpanded && (
+          <ul class="tree-group" role="group">
+            {isLoading ? (
+              <li>
+                <div class="tree-item">
+                  <span class="tree-item-toggle hidden">{'\u25B6'}</span>
+                  <span class="tree-item-label">Loading...</span>
+                </div>
+              </li>
+            ) : rootChildren.length === 0 ? (
+              <li>
+                <div class="tree-item">
+                  <span class="tree-item-toggle hidden">{'\u25B6'}</span>
+                  <span class="tree-item-meta">Empty tree</span>
+                </div>
+              </li>
+            ) : (
+              rootChildren.map((node) => renderNode(tree.id, node, cache!))
+            )}
+          </ul>
+        )}
+      </li>
+    );
+  }
+
+  function renderSearchResults() {
+    if (!searchResults) return null;
+
+    if (searchResults.length === 0) {
+      return (
+        <div class="empty-state">
+          <div class="empty-state-title">No results for "{searchQuery}"</div>
+          <div class="empty-state-text">Try different keywords</div>
+        </div>
+      );
+    }
+
+    return (
+      <div class="panel-content">
+        <div class="tree-section">Results</div>
+        <ul class="tree-view" role="list">
+          {searchResults.map((result) => (
+            <li key={`${result.treeId}-${result.nodeId}`}>
+              <div
+                class="tree-item"
+                tabIndex={0}
+                onClick={() => onSelectNode(result.treeId, result.nodeId)}
+              >
+                <span class="tree-item-toggle hidden">{'\u25B6'}</span>
+                <span class="tree-item-icon">{'\u{1F4C4}'}</span>
+                <span class="tree-item-label">{result.title}</span>
+              </div>
+              {result.snippet && (
+                <div class="tree-item-meta" role="note">
+                  {result.snippet}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  // --- Main render ---
+
+  return (
+    <div class="panel">
+      {/* Create tree modal overlay */}
+      {showCreate && (
+        <CreateTreeDialog
+          onCreated={() => {
+            setShowCreate(false);
+            loadTrees();
+          }}
+          onCancel={() => setShowCreate(false)}
+        />
+      )}
+      {/* Header */}
+      <div class="panel-header">
+        <div class="header-row">
+          <h1 class="header-title">Knowledge Tree</h1>
+          <button
+            class="btn btn-ghost btn-sm"
+            onClick={() => setShowCreate(true)}
+            title="Create new tree"
+          >
+            + New Tree
+          </button>
+        </div>
 
         {/* Search bar */}
-        <input
-          type="text"
-          placeholder="Search trees and snips..."
-          value={searchQuery}
-          onInput={(e) =>
-            handleSearchInput((e.target as HTMLInputElement).value)
-          }
-          style={{
-            width: '100%',
-            padding: '8px 12px',
-            border: '1px solid #d1d5db',
-            borderRadius: '6px',
-            fontSize: '13px',
-            outline: 'none',
-            boxSizing: 'border-box',
-            background: '#f9fafb',
-          }}
-        />
+        <div class="search-box">
+          <span class="search-icon">{'\u{1F50D}'}</span>
+          <input
+            type="text"
+            class="search-input"
+            placeholder="Search trees and snips..."
+            value={searchQuery}
+            onInput={(e) =>
+              handleSearchInput((e.target as HTMLInputElement).value)
+            }
+          />
+        </div>
       </div>
 
       {/* Content area */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
-        {/* Search results */}
-        {searchResults !== null ? (
-          <div style={{ padding: '0 16px' }}>
-            {searchResults.length === 0 ? (
-              <div
-                style={{
-                  textAlign: 'center',
-                  padding: '24px 0',
-                  color: '#6b7280',
-                }}
-              >
-                <p style={{ margin: '0 0 4px', fontSize: '14px' }}>
-                  No results for "{searchQuery}"
-                </p>
-                <p style={{ margin: 0, fontSize: '12px' }}>
-                  Try different keywords
-                </p>
-              </div>
-            ) : (
-              <div>
-                <p
-                  style={{
-                    margin: '0 0 8px',
-                    fontSize: '11px',
-                    color: '#9ca3af',
-                    textTransform: 'uppercase',
-                    fontWeight: 600,
-                    letterSpacing: '0.05em',
-                  }}
-                >
-                  Results
-                </p>
-                {searchResults.map((result) => (
-                  <div
-                    key={`${result.treeId}-${result.nodeId}`}
-                    onClick={() => onSelectTree(result.treeId)}
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                      marginBottom: '2px',
-                    }}
-                    onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLElement).style.background =
-                        '#f3f4f6';
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLElement).style.background =
-                        'transparent';
-                    }}
-                  >
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: '13px',
-                        fontWeight: 500,
-                        color: '#111827',
-                      }}
-                    >
-                      {result.title}
-                    </p>
-                    {result.snippet && (
-                      <p
-                        style={{
-                          margin: '2px 0 0',
-                          fontSize: '12px',
-                          color: '#6b7280',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {result.snippet}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : loading ? (
-          <div
-            style={{
-              textAlign: 'center',
-              padding: '24px 0',
-              color: '#9ca3af',
-              fontSize: '13px',
-            }}
-          >
-            Loading...
-          </div>
-        ) : trees.length === 0 ? (
-          /* Empty state */
-          <div
-            style={{
-              textAlign: 'center',
-              padding: '32px 16px',
-              color: '#6b7280',
-            }}
-          >
-            <p style={{ margin: '0 0 8px', fontSize: '14px', fontWeight: 500 }}>
-              No trees yet
-            </p>
-            <p style={{ margin: '0 0 16px', fontSize: '13px' }}>
+      {searchResults !== null ? (
+        renderSearchResults()
+      ) : loading ? (
+        <div class="empty-state">
+          <div class="empty-state-text">Loading...</div>
+        </div>
+      ) : trees.length === 0 ? (
+        <div class="panel-content">
+          <div class="empty-state">
+            <div class="empty-state-icon">{'\u{1F333}'}</div>
+            <div class="empty-state-title">No trees yet</div>
+            <div class="empty-state-text">
               Create your first tree to start organizing your knowledge.
-            </p>
+            </div>
             <button
+              class="btn btn-primary"
               onClick={() => setShowCreate(true)}
-              style={{
-                padding: '8px 16px',
-                background: '#111827',
-                color: '#fff',
-                border: 'none',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontSize: '13px',
-                fontWeight: 500,
-              }}
             >
               + Create Tree
             </button>
           </div>
-        ) : (
-          /* Tree list */
-          <div>
-            {/* New tree button */}
-            <div style={{ padding: '0 16px', marginBottom: '8px' }}>
-              <button
-                onClick={() => setShowCreate(true)}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  background: '#f9fafb',
-                  color: '#374151',
-                  border: '1px dashed #d1d5db',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  fontSize: '13px',
-                  fontWeight: 500,
-                  textAlign: 'left',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.background = '#f3f4f6';
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.background = '#f9fafb';
-                }}
-              >
-                + New Tree
-              </button>
-            </div>
-
-            {trees.map((tree) => (
-              <div
-                key={tree.id}
-                onClick={() => onSelectTree(tree.id)}
-                style={{
-                  padding: '10px 16px',
-                  cursor: 'pointer',
-                  borderBottom: '1px solid #f3f4f6',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.background = '#f9fafb';
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.background =
-                    'transparent';
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                  }}
-                >
-                  <span style={{ fontSize: '16px' }}>
-                    {tree.icon || '\uD83D\uDCC1'}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: '14px',
-                      fontWeight: 500,
-                      color: '#111827',
-                      flex: 1,
-                    }}
-                  >
-                    {tree.name}
-                  </span>
-                  {tree.visibility === 'private' && (
-                    <span
-                      style={{ fontSize: '12px', color: '#9ca3af' }}
-                      title="Private"
-                    >
-                      {'\uD83D\uDD12'}
-                    </span>
-                  )}
-                </div>
-                <div
-                  style={{
-                    fontSize: '12px',
-                    color: '#9ca3af',
-                    marginTop: '2px',
-                    marginLeft: '28px',
-                  }}
-                >
-                  {tree.snipCount} snips &middot; {timeAgo(tree.updated)}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div class="panel-content">
+          <div class="tree-section">MY TREES</div>
+          <ul
+            class="tree-view"
+            role="tree"
+            ref={treeViewRef}
+            onKeyDown={handleTreeViewKeyDown}
+          >
+            {trees.map((tree) => renderTreeItem(tree))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

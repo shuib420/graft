@@ -1,10 +1,12 @@
 import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
-import type { Tree } from '@kt/core';
+import type { TreeVisibility } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
 
+const ICONS = ['📚', '🎬', '🔧', '🧠', '🎮', '🎵', '💼', '🌍', '🔬', '📝'];
+
 interface CreateTreeDialogProps {
-  onCreated: (tree: Tree) => void;
+  onCreated: () => void;
   onCancel: () => void;
 }
 
@@ -13,6 +15,8 @@ export function CreateTreeDialog({
   onCancel,
 }: CreateTreeDialogProps) {
   const [name, setName] = useState('');
+  const [icon, setIcon] = useState(ICONS[0]);
+  const [visibility, setVisibility] = useState<TreeVisibility>('private');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -32,8 +36,8 @@ export function CreateTreeDialog({
     setError('');
 
     try {
-      const tree = await sendMessage('TREE_CREATE', { name: trimmed });
-      onCreated(tree);
+      await sendMessage('TREE_CREATE', { name: trimmed, icon, visibility });
+      onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create tree');
       setCreating(false);
@@ -51,100 +55,92 @@ export function CreateTreeDialog({
     }
   }
 
+  function handleBackdropClick(e: MouseEvent) {
+    if (e.target === e.currentTarget) {
+      onCancel();
+    }
+  }
+
   return (
-    <div style={{ padding: '16px' }}>
-      <h2
-        style={{
-          margin: '0 0 16px',
-          fontSize: '16px',
-          fontWeight: 600,
-          color: '#111827',
-        }}
-      >
-        Create New Tree
-      </h2>
+    <div class="dialog-backdrop" onClick={handleBackdropClick}>
+      <div class="dialog" onKeyDown={handleKeyDown}>
+        <h2 class="dialog-title">Create New Tree</h2>
 
-      <label
-        style={{
-          display: 'block',
-          fontSize: '13px',
-          fontWeight: 500,
-          color: '#374151',
-          marginBottom: '6px',
-        }}
-      >
-        Name
-      </label>
-      <input
-        ref={inputRef}
-        type="text"
-        placeholder="e.g. Research, Bookmarks, Work Notes"
-        value={name}
-        onInput={(e) => setName((e.target as HTMLInputElement).value)}
-        onKeyDown={handleKeyDown}
-        disabled={creating}
-        style={{
-          width: '100%',
-          padding: '8px 12px',
-          border: `1px solid ${error ? '#ef4444' : '#d1d5db'}`,
-          borderRadius: '6px',
-          fontSize: '14px',
-          outline: 'none',
-          boxSizing: 'border-box',
-        }}
-      />
+        {/* Name field */}
+        <div class="field-group">
+          <label class="field-label">Name</label>
+          <input
+            ref={inputRef}
+            type="text"
+            class={`input${error ? ' input-error' : ''}`}
+            placeholder="e.g. Research, Bookmarks, Work Notes"
+            value={name}
+            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+            disabled={creating}
+          />
+          {error && <div class="input-error-text">{error}</div>}
+        </div>
 
-      {error && (
-        <p
-          style={{
-            margin: '6px 0 0',
-            fontSize: '12px',
-            color: '#ef4444',
-          }}
-        >
-          {error}
-        </p>
-      )}
+        {/* Icon picker */}
+        <div class="field-group">
+          <label class="field-label">Icon</label>
+          <div class="icon-grid">
+            {ICONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                class={`icon-option${emoji === icon ? ' selected' : ''}`}
+                onClick={() => setIcon(emoji)}
+                disabled={creating}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
 
-      <div
-        style={{
-          display: 'flex',
-          gap: '8px',
-          marginTop: '16px',
-          justifyContent: 'flex-end',
-        }}
-      >
-        <button
-          onClick={onCancel}
-          disabled={creating}
-          style={{
-            padding: '8px 16px',
-            background: 'transparent',
-            color: '#6b7280',
-            border: '1px solid #d1d5db',
-            borderRadius: '6px',
-            cursor: 'pointer',
-            fontSize: '13px',
-          }}
-        >
-          Cancel
-        </button>
-        <button
-          onClick={handleCreate}
-          disabled={creating || !name.trim()}
-          style={{
-            padding: '8px 16px',
-            background: creating || !name.trim() ? '#9ca3af' : '#111827',
-            color: '#fff',
-            border: 'none',
-            borderRadius: '6px',
-            cursor: creating || !name.trim() ? 'default' : 'pointer',
-            fontSize: '13px',
-            fontWeight: 500,
-          }}
-        >
-          {creating ? 'Creating...' : 'Create'}
-        </button>
+        {/* Visibility selector */}
+        <div class="field-group">
+          <label class="field-label">Visibility</label>
+          <div class="radio-group">
+            <div
+              class={`radio-option${visibility === 'private' ? ' selected' : ''}`}
+              onClick={() => !creating && setVisibility('private')}
+            >
+              <span class="radio-dot" />
+              <span class="radio-label">Private</span>
+              <span class="radio-desc">(only you)</span>
+            </div>
+            <div
+              class={`radio-option${visibility === 'public' ? ' selected' : ''}`}
+              onClick={() => !creating && setVisibility('public')}
+            >
+              <span class="radio-dot" />
+              <span class="radio-label">Public</span>
+              <span class="radio-desc">(anyone can browse)</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Actions */}
+        <div class="dialog-actions">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            onClick={onCancel}
+            disabled={creating}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            onClick={handleCreate}
+            disabled={creating || !name.trim()}
+          >
+            {creating ? 'Creating...' : 'Create'}
+          </button>
+        </div>
       </div>
     </div>
   );
