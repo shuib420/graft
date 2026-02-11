@@ -718,9 +718,7 @@ async function handleMessage(
   }
 }
 
-// --- Offscreen heartbeat + auto-recovery ---
-
-let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+// --- P2P keepalive (alarm-based, survives service worker death) ---
 
 async function reseedPublicTrees(): Promise<void> {
   try {
@@ -778,31 +776,50 @@ async function reseedPublicTrees(): Promise<void> {
   }
 }
 
-function startHeartbeat(): void {
-  if (heartbeatInterval) return;
-  heartbeatInterval = setInterval(async () => {
-    try {
-      const result = await sendToOffscreen({ type: 'P2P_PING' });
-      if (!result?.ok) {
-        console.warn('[background] Offscreen ping failed, recreating...');
-        await ensureOffscreen();
-        await reseedPublicTrees();
-      } else if (!result.connected) {
-        // Offscreen is alive but P2P is disconnected (e.g. offscreen was
-        // killed and recreated by Chrome — resolver and torrents are gone)
-        console.warn('[background] Offscreen alive but P2P disconnected, re-seeding...');
-        await reseedPublicTrees();
-      }
-    } catch {
-      // Offscreen may have been killed — try to recreate
-      try {
-        await ensureOffscreen();
-        await reseedPublicTrees();
-      } catch {
-        // Will retry on next heartbeat
-      }
+/**
+ * Unified keepalive — runs every 1 minute via chrome.alarms (survives
+ * service worker death, unlike setInterval which dies with it).
+ *
+ * Every tick:
+ *   1. Ensure offscreen exists and P2P is connected (reconnect if not)
+ *   2. Check follow updates (replaces separate check-follows alarm)
+ *
+ * This is the ONLY thing keeping the P2P system alive. Chrome kills the
+ * service worker after ~30s of inactivity. Alarms are the only API that
+ * survives and wakes it back up. 1 minute is the minimum alarm interval.
+ */
+async function keepalive(): Promise<void> {
+  // Skip if identity not unlocked — nothing to keep alive
+  if (!isUnlocked()) return;
+
+  try {
+    const result = await sendToOffscreen({ type: 'P2P_PING' });
+    if (!result?.ok) {
+      console.warn('[background] Keepalive: offscreen ping failed, recreating...');
+      await ensureOffscreen();
+      await reseedPublicTrees();
+    } else if (!result.connected) {
+      console.warn('[background] Keepalive: P2P disconnected, reconnecting...');
+      await reseedPublicTrees();
     }
-  }, 30_000);
+  } catch {
+    // Offscreen is dead — recreate and reconnect
+    try {
+      console.warn('[background] Keepalive: offscreen dead, recreating...');
+      await ensureOffscreen();
+      await reseedPublicTrees();
+    } catch (err) {
+      console.error('[background] Keepalive: failed to recover:', err);
+    }
+  }
+
+  // Check follow updates (was a separate 2-min alarm, now part of keepalive)
+  try {
+    await checkFollowUpdates(sendToOffscreen);
+    notifyUI('FOLLOW_CHANGED');
+  } catch (err) {
+    console.warn('[background] Keepalive: follow check failed:', err);
+  }
 }
 
 export default defineBackground(() => {
@@ -824,8 +841,9 @@ export default defineBackground(() => {
       contexts: ['page'],
     });
 
-    // Register Phase 2 alarms
-    chrome.alarms.create('check-follows', { periodInMinutes: 2 });
+    // Keepalive: 1 minute (minimum allowed). Ensures offscreen + P2P
+    // stay connected, checks follows. Replaces dead setInterval heartbeat.
+    chrome.alarms.create('keepalive', { periodInMinutes: 1 });
     chrome.alarms.create('dht-republish', { periodInMinutes: 30 });
     chrome.alarms.create('cache-cleanup', { periodInMinutes: 360 }); // 6 hours
 
@@ -836,9 +854,8 @@ export default defineBackground(() => {
   chrome.alarms.onAlarm.addListener(async (alarm) => {
     try {
       switch (alarm.name) {
-        case 'check-follows':
-          await checkFollowUpdates(sendToOffscreen);
-          notifyUI('FOLLOW_CHANGED');
+        case 'keepalive':
+          await keepalive();
           break;
 
         case 'dht-republish': {
@@ -956,6 +973,7 @@ export default defineBackground(() => {
     }
   });
 
-  // 6. Start heartbeat for offscreen document
-  startHeartbeat();
+  // 6. Keepalive is alarm-based (registered in onInstalled), no setInterval needed.
+  // The 'keepalive' alarm fires every 1 minute and handles everything:
+  // offscreen health, P2P connectivity, follow updates.
 });
