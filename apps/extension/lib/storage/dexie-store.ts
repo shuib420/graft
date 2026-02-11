@@ -443,23 +443,25 @@ class DexiePublishQueueStore implements IPublishQueueStore {
     return {
       treeId: row.treeId,
       status: row.status as PublishStatus,
-      debounceUntil: row.debounceUntil || undefined,
-      lastPublished: row.lastPublished || undefined,
+      debounceUntil: row.debounceUntil ?? undefined,
+      lastPublished: row.lastPublished ?? undefined,
     };
   }
 
   async markDirty(treeId: TreeId): Promise<void> {
-    const existing = await this.db.publishQueue.get(treeId);
-    if (existing) {
-      await this.db.publishQueue.update(treeId, { status: 'dirty' });
-    } else {
-      await this.db.publishQueue.add({
-        treeId,
-        status: 'dirty',
-        debounceUntil: 0,
-        lastPublished: 0,
-      });
-    }
+    await this.db.transaction('rw', this.db.publishQueue, async () => {
+      const existing = await this.db.publishQueue.get(treeId);
+      if (existing) {
+        await this.db.publishQueue.update(treeId, { status: 'dirty' });
+      } else {
+        await this.db.publishQueue.add({
+          treeId,
+          status: 'dirty',
+          debounceUntil: 0,
+          lastPublished: 0,
+        });
+      }
+    });
   }
 
   async update(item: PublishQueueItem): Promise<void> {
@@ -476,8 +478,8 @@ class DexiePublishQueueStore implements IPublishQueueStore {
     return rows.map((r) => ({
       treeId: r.treeId,
       status: r.status as PublishStatus,
-      debounceUntil: r.debounceUntil || undefined,
-      lastPublished: r.lastPublished || undefined,
+      debounceUntil: r.debounceUntil ?? undefined,
+      lastPublished: r.lastPublished ?? undefined,
     }));
   }
 }

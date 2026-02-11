@@ -15,6 +15,7 @@ import { getStore } from '../storage';
 // --- Module-level state (cleared on service worker restart) ---
 
 let currentIdentity: Identity | null = null;
+let setupInFlight = false;
 
 // --- Public API ---
 
@@ -48,14 +49,20 @@ export function getCurrentAddress(): Address {
  * Returns the mnemonic for user backup and the address.
  */
 export async function setup(passphrase: string): Promise<{ mnemonic: string; address: string }> {
-  const mnemonic = generateMnemonicPhrase();
-  const identity = identityFromMnemonic(mnemonic);
+  if (setupInFlight) throw new Error('Setup already in progress');
+  setupInFlight = true;
+  try {
+    const mnemonic = generateMnemonicPhrase();
+    const identity = identityFromMnemonic(mnemonic);
 
-  await encryptAndStore(identity, passphrase);
-  currentIdentity = identity;
-  await chrome.storage.session.set({ _ik: passphrase });
+    await encryptAndStore(identity, passphrase);
+    currentIdentity = identity;
+    await chrome.storage.session.set({ _ik: passphrase });
 
-  return { mnemonic, address: getAddress(identity) };
+    return { mnemonic, address: getAddress(identity) };
+  } finally {
+    setupInFlight = false;
+  }
 }
 
 /**

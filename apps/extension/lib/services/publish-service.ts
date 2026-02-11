@@ -7,6 +7,7 @@ import { getCurrentIdentity, isUnlocked } from './identity-service';
 import { bytesToHex } from '@kt/core';
 
 const DEBOUNCE_SECONDS = 60;
+const publishingTrees = new Set<TreeId>();
 
 type SendToOffscreen = (msg: { type: string; data?: any }) => Promise<any>;
 
@@ -45,6 +46,7 @@ export async function processPublishQueue(
   const debouncingItems = await store.publishQueue.listByStatus('debouncing');
   for (const item of debouncingItems) {
     if (item.debounceUntil && item.debounceUntil > now) continue;
+    if (publishingTrees.has(item.treeId)) continue;
 
     try {
       await publishTreeNow(item.treeId, sendToOffscreen);
@@ -64,60 +66,69 @@ async function publishTreeNow(
   treeId: TreeId,
   sendToOffscreen: SendToOffscreen,
 ): Promise<void> {
-  const store = getStore();
-  const item = await store.publishQueue.get(treeId);
-  if (!item) return;
-
-  // Set status to publishing
-  item.status = 'publishing';
-  await store.publishQueue.update(item);
-
-  if (!isUnlocked()) {
-    throw new Error('Identity not unlocked');
+  if (publishingTrees.has(treeId)) {
+    console.log(`[publish] Skipping ${treeId} — already publishing`);
+    return;
   }
-  const identity = getCurrentIdentity();
-
-  // Send to offscreen for actual torrent creation + DHT publish
-  const identityData = {
-    signingPublicKey: bytesToHex(identity.signingPublicKey),
-    signingSecretKey: bytesToHex(identity.signingSecretKey),
-  };
-
-  const result = await sendToOffscreen({
-    type: 'P2P_PUBLISH_TREE',
-    data: { treeId, identity: identityData },
-  });
-
-  if (!result?.ok) {
-    throw new Error(result?.error || 'Publish failed');
-  }
-
-  // Store infohash in TreeMeta so forest includes it for followers
-  if (result.infoHash) {
-    const tree = await store.trees.get(treeId);
-    if (tree) {
-      tree.meta.infohash = result.infoHash;
-      await store.trees.update(tree);
-    }
-    // Re-sync forests with updated infohash
-    const { syncForests } = await import('./tree-service');
-    await syncForests();
-  }
-
-  // Mark as clean only after confirmed success
-  item.status = 'clean';
-  item.lastPublished = Date.now();
-  await store.publishQueue.update(item);
-
-  console.log(`[publish] Published tree ${treeId}`);
-
-  // Also republish forest (tree list may have changed)
+  publishingTrees.add(treeId);
   try {
-    await sendToOffscreen({
-      type: 'P2P_PUBLISH_FOREST',
-      data: { identity: identityData },
+    const store = getStore();
+    const item = await store.publishQueue.get(treeId);
+    if (!item) return;
+
+    // Set status to publishing
+    item.status = 'publishing';
+    await store.publishQueue.update(item);
+
+    if (!isUnlocked()) {
+      throw new Error('Identity not unlocked');
+    }
+    const identity = getCurrentIdentity();
+
+    // Send to offscreen for actual torrent creation + DHT publish
+    const identityData = {
+      signingPublicKey: bytesToHex(identity.signingPublicKey),
+      signingSecretKey: bytesToHex(identity.signingSecretKey),
+    };
+
+    const result = await sendToOffscreen({
+      type: 'P2P_PUBLISH_TREE',
+      data: { treeId, identity: identityData },
     });
-  } catch (err) {
-    console.error('[publish] Failed to republish forest:', err);
+
+    if (!result?.ok) {
+      throw new Error(result?.error || 'Publish failed');
+    }
+
+    // Store infohash in TreeMeta so forest includes it for followers
+    if (result.infoHash) {
+      const tree = await store.trees.get(treeId);
+      if (tree) {
+        tree.meta.infohash = result.infoHash;
+        await store.trees.update(tree);
+      }
+      // Re-sync forests with updated infohash
+      const { syncForests } = await import('./tree-service');
+      await syncForests();
+    }
+
+    // Mark as clean only after confirmed success
+    item.status = 'clean';
+    item.lastPublished = Date.now();
+    await store.publishQueue.update(item);
+
+    console.log(`[publish] Published tree ${treeId}`);
+
+    // Also republish forest (tree list may have changed)
+    try {
+      await sendToOffscreen({
+        type: 'P2P_PUBLISH_FOREST',
+        data: { identity: identityData },
+      });
+    } catch (err) {
+      console.error('[publish] Failed to republish forest:', err);
+    }
+  } finally {
+    publishingTrees.delete(treeId);
   }
 }
