@@ -68,6 +68,8 @@ export interface TreeMeta {
   snipCount: number;
   totalSize: number;
   tags?: string[];
+  /** Current torrent infohash when published. Included in forest so followers can download directly. */
+  infohash?: string;
 }
 
 export interface Tree {
@@ -251,6 +253,7 @@ export interface Follow {
 export interface CachedTree {
   ownerAddress: Address;
   treeId: TreeId;
+  treeName?: string;
   lastAccessed: Timestamp;
   totalSize: number;
   infohash: string;

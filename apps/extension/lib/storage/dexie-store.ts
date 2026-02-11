@@ -34,7 +34,27 @@ import type {
   SeedAttestation,
   SeedScore,
 } from '@kt/core';
+import { secretboxEncrypt, secretboxDecrypt, encode, decode } from '@kt/core';
 import { GraftDB } from './schema';
+
+// ─── Helpers: Base64 ↔ Uint8Array ───────────────────────────────
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 // ─── Phase 1: Core ──────────────────────────────────────────────
 
@@ -64,14 +84,35 @@ class DexieIdentityStore implements IIdentityStore {
 class DexieForestStore implements IForestStore {
   constructor(private db: GraftDB) {}
 
-  async get(): Promise<Forest | null> {
-    const row = await this.db.forest.get('current');
+  async getPublic(): Promise<Forest | null> {
+    const row = await this.db.forest.get('public');
     if (!row) return null;
     return JSON.parse(row.data);
   }
 
-  async save(forest: Forest): Promise<void> {
-    await this.db.forest.put({ id: 'current', data: JSON.stringify(forest) });
+  async savePublic(forest: Forest): Promise<void> {
+    await this.db.forest.put({ id: 'public', data: JSON.stringify(forest) });
+  }
+
+  async getPrivate(key: Uint8Array): Promise<Forest | null> {
+    const row = await this.db.forest.get('private');
+    if (!row) return null;
+    const envelope = JSON.parse(row.data) as { ciphertext: string; nonce: string };
+    const ciphertext = base64ToBytes(envelope.ciphertext);
+    const nonce = base64ToBytes(envelope.nonce);
+    const decrypted = secretboxDecrypt(ciphertext, nonce, key);
+    if (!decrypted) return null;
+    return JSON.parse(decode(decrypted));
+  }
+
+  async savePrivate(forest: Forest, key: Uint8Array): Promise<void> {
+    const plaintext = encode(JSON.stringify(forest));
+    const { encrypted, nonce } = secretboxEncrypt(plaintext, key);
+    const envelope = {
+      ciphertext: bytesToBase64(encrypted),
+      nonce: bytesToBase64(nonce),
+    };
+    await this.db.forest.put({ id: 'private', data: JSON.stringify(envelope) });
   }
 }
 
@@ -208,12 +249,14 @@ class DexieBlobStore implements IBlobStore {
 
   async put(data: Uint8Array, mimeType: string): Promise<string> {
     const hash = await sha256hex(data);
-    const existing = await this.db.blobs.get(hash);
-    if (existing) {
-      await this.db.blobs.update(hash, { refCount: existing.refCount + 1 });
-      return hash;
-    }
-    await this.db.blobs.add({ hash, data, mimeType, size: data.byteLength, refCount: 1 });
+    await this.db.transaction('rw', this.db.blobs, async () => {
+      const existing = await this.db.blobs.get(hash);
+      if (existing) {
+        await this.db.blobs.update(hash, { refCount: existing.refCount + 1 });
+      } else {
+        await this.db.blobs.add({ hash, data, mimeType, size: data.byteLength, refCount: 1 });
+      }
+    });
     return hash;
   }
 
@@ -228,13 +271,15 @@ class DexieBlobStore implements IBlobStore {
   }
 
   async delete(hash: string): Promise<void> {
-    const row = await this.db.blobs.get(hash);
-    if (!row) return;
-    if (row.refCount > 1) {
-      await this.db.blobs.update(hash, { refCount: row.refCount - 1 });
-    } else {
-      await this.db.blobs.delete(hash);
-    }
+    await this.db.transaction('rw', this.db.blobs, async () => {
+      const row = await this.db.blobs.get(hash);
+      if (!row) return;
+      if (row.refCount > 1) {
+        await this.db.blobs.update(hash, { refCount: row.refCount - 1 });
+      } else {
+        await this.db.blobs.delete(hash);
+      }
+    });
   }
 }
 
@@ -364,7 +409,10 @@ class DexieCacheStore implements ICacheStore {
       rows = await this.db.cachedTrees.toArray();
     }
     return rows.map((r) => {
-      const { meta } = JSON.parse(r.data) as { meta: CachedTree };
+      const { meta, tree } = JSON.parse(r.data) as { meta: CachedTree; tree: Tree };
+      if (!meta.treeName && tree?.meta?.name) {
+        meta.treeName = tree.meta.name;
+      }
       return meta;
     });
   }
@@ -575,10 +623,12 @@ class DexieSeqStore implements ISeqStore {
   }
 
   async increment(key: string): Promise<number> {
-    const existing = await this.db.seqNumbers.get(key);
-    const newSeq = (existing?.seq ?? 0) + 1;
-    await this.db.seqNumbers.put({ key, seq: newSeq });
-    return newSeq;
+    return this.db.transaction('rw', this.db.seqNumbers, async () => {
+      const existing = await this.db.seqNumbers.get(key);
+      const newSeq = (existing?.seq ?? 0) + 1;
+      await this.db.seqNumbers.put({ key, seq: newSeq });
+      return newSeq;
+    });
   }
 }
 
@@ -628,7 +678,7 @@ export class DexieStore implements IStore {
 // ─── Helpers ────────────────────────────────────────────────────
 
 async function sha256hex(data: Uint8Array): Promise<string> {
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data as BufferSource);
   return Array.from(new Uint8Array(hashBuffer))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');

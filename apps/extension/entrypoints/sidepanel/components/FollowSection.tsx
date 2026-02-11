@@ -1,6 +1,5 @@
-import { h } from 'preact';
 import { useState, useEffect, useCallback } from 'preact/hooks';
-import type { Follow, CachedTree, TreeId, NodeId, Address } from '@kt/core';
+import type { Follow, CachedTree, TreeId, Address } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
 
 function timeAgo(timestamp: number): string {
@@ -35,6 +34,7 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
   const [expandedFollows, setExpandedFollows] = useState<Set<string>>(new Set());
   const [cachedTreesMap, setCachedTreesMap] = useState<Map<string, CachedTree[]>>(new Map());
   const [confirmUnfollow, setConfirmUnfollow] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const loadFollows = useCallback(async () => {
     try {
@@ -49,13 +49,31 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
     loadFollows();
   }, [loadFollows]);
 
+  // Reload cached trees for all expanded follows
+  const reloadExpandedCachedTrees = useCallback(async (addresses: Set<string>) => {
+    for (const address of addresses) {
+      try {
+        const trees = await sendMessage('CACHED_TREES_LIST', { ownerAddress: address });
+        setCachedTreesMap((prev) => {
+          const updated = new Map(prev);
+          updated.set(address, trees);
+          return updated;
+        });
+      } catch (err) {
+        console.error('Failed to reload cached trees for', address, err);
+      }
+    }
+  }, []);
+
   // Listen for FOLLOW_CHANGED notifications from background
   useEffect(() => {
     function onMessage(message: { type: string }) {
       if (message.type === 'FOLLOW_CHANGED') {
         loadFollows();
-        // Also refresh cached trees for expanded follows
-        setCachedTreesMap(new Map());
+        // Reload cached trees for expanded follows
+        if (expandedFollows.size > 0) {
+          reloadExpandedCachedTrees(expandedFollows);
+        }
       }
     }
 
@@ -63,7 +81,7 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
     return () => {
       browser.runtime.onMessage.removeListener(onMessage);
     };
-  }, [loadFollows]);
+  }, [loadFollows, expandedFollows, reloadExpandedCachedTrees]);
 
   async function toggleFollow(address: string) {
     const next = new Set(expandedFollows);
@@ -88,6 +106,22 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
     setExpandedFollows(next);
   }
 
+  async function checkNow() {
+    setChecking(true);
+    try {
+      await sendMessage('FOLLOW_CHECK_UPDATES', {});
+      await loadFollows();
+      // Reload cached trees for expanded follows
+      if (expandedFollows.size > 0) {
+        await reloadExpandedCachedTrees(expandedFollows);
+      }
+    } catch (err) {
+      console.error('Failed to check follow updates:', err);
+    } finally {
+      setChecking(false);
+    }
+  }
+
   async function handleUnfollow(address: string) {
     try {
       await sendMessage('FOLLOW_REMOVE', { address });
@@ -103,12 +137,14 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
       <div class="follow-section">
         <div class="tree-section flex-row" style="justify-content: space-between;">
           <span>FOLLOWING</span>
-          <button
-            class="btn btn-ghost btn-sm"
-            onClick={onShowFollowDialog}
-          >
-            + Follow
-          </button>
+          <div class="flex-row gap-1">
+            <button
+              class="btn btn-ghost btn-sm"
+              onClick={onShowFollowDialog}
+            >
+              + Follow
+            </button>
+          </div>
         </div>
         <div class="empty-state" style="padding: var(--space-4);">
           <div class="empty-state-text" style="font-size: var(--text-sm);">
@@ -123,12 +159,22 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
     <div class="follow-section">
       <div class="tree-section flex-row" style="justify-content: space-between;">
         <span>FOLLOWING</span>
-        <button
-          class="btn btn-ghost btn-sm"
-          onClick={onShowFollowDialog}
-        >
-          + Follow
-        </button>
+        <div class="flex-row gap-1">
+          <button
+            class="btn btn-ghost btn-sm"
+            onClick={checkNow}
+            disabled={checking}
+            title="Check for updates now"
+          >
+            {checking ? 'Checking...' : 'Refresh'}
+          </button>
+          <button
+            class="btn btn-ghost btn-sm"
+            onClick={onShowFollowDialog}
+          >
+            + Follow
+          </button>
+        </div>
       </div>
 
       <ul class="tree-view" role="list">
@@ -208,7 +254,7 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
                           <span class="tree-item-toggle hidden">{'\u25B6'}</span>
                           <span class="tree-item-icon">{'\u{1F310}'}</span>
                           <span class="tree-item-label">
-                            {ct.treeId}
+                            {ct.treeName || ct.treeId}
                           </span>
                           <span class="tree-item-meta">
                             {ct.pinned ? '\u{1F4CC}' : ''}

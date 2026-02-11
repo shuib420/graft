@@ -61,7 +61,7 @@ export async function listFollows(): Promise<Follow[]> {
 
 /**
  * Check for updates from all followed users.
- * Called every 15min by alarm.
+ * Called by alarm or immediately after FOLLOW_ADD.
  */
 export async function checkFollowUpdates(
   sendToOffscreen: (msg: { type: string; data?: any }) => Promise<any>,
@@ -69,36 +69,74 @@ export async function checkFollowUpdates(
   const store = getStore();
   const follows = await store.follows.list();
 
+  console.log(`[follow] Checking updates for ${follows.length} follows`);
+
   for (const follow of follows) {
     try {
       // Resolve their forest via offscreen
+      console.log(`[follow] Resolving forest for ${follow.address.slice(0, 16)}...`);
       const result = await sendToOffscreen({
         type: 'P2P_RESOLVE_FOREST',
         data: { ownerAddress: follow.address },
       });
 
-      if (!result.ok || !result.data) continue;
+      if (!result) {
+        console.warn(`[follow] No response from offscreen for ${follow.address.slice(0, 16)}`);
+        continue;
+      }
+
+      if (!result.ok) {
+        console.warn(`[follow] Forest resolve failed for ${follow.address.slice(0, 16)}: ${result.error}`);
+        // Still update lastChecked so we know we tried
+        follow.lastChecked = Date.now();
+        await store.follows.update(follow);
+        continue;
+      }
+
+      if (!result.data) {
+        console.log(`[follow] No forest found for ${follow.address.slice(0, 16)} (not published yet)`);
+        follow.lastChecked = Date.now();
+        await store.follows.update(follow);
+        continue;
+      }
 
       const { forest, seq } = result.data as { forest: Forest; seq: number };
+      console.log(`[follow] Got forest for ${follow.address.slice(0, 16)}: seq=${seq}, ${forest.trees.length} trees`);
 
       // Check if seq is newer
       if (seq <= follow.lastSeenSeq) {
+        console.log(`[follow] No new updates for ${follow.address.slice(0, 16)} (seq ${seq} <= ${follow.lastSeenSeq})`);
         follow.lastChecked = Date.now();
         await store.follows.update(follow);
         continue;
       }
 
       // Forest has been updated — download and cache new tree data
-      for (const treeMeta of forest.trees) {
-        if (treeMeta.visibility !== 'public') continue;
+      const publicTrees = forest.trees.filter((t) => t.visibility === 'public');
+      console.log(`[follow] ${publicTrees.length} public trees to resolve`);
 
+      for (const treeMeta of publicTrees) {
         try {
+          console.log(`[follow] Resolving tree ${treeMeta.id} from ${follow.address.slice(0, 16)}... infohash=${treeMeta.infohash ?? 'none'}`);
           const treeResult = await sendToOffscreen({
             type: 'P2P_RESOLVE_TREE',
-            data: { ownerAddress: follow.address, treeId: treeMeta.id },
+            data: {
+              ownerAddress: follow.address,
+              treeId: treeMeta.id,
+              // Use infohash from forest metadata for direct download (bypasses DHT tree lookup)
+              infoHash: treeMeta.infohash,
+            },
           });
 
-          if (!treeResult.ok || !treeResult.data) continue;
+          if (!treeResult || !treeResult.ok) {
+            console.warn(`[follow] Tree resolve failed for ${treeMeta.id}: ${treeResult?.error ?? 'no response'}`);
+            continue;
+          }
+
+          if (!treeResult.data) {
+            console.warn(`[follow] Tree ${treeMeta.id} not found in DHT`);
+            continue;
+          }
 
           const { tree, infoHash, seq: treeSeq } = treeResult.data as {
             tree: Tree;
@@ -106,9 +144,12 @@ export async function checkFollowUpdates(
             seq: number;
           };
 
+          console.log(`[follow] Got tree ${treeMeta.id}: ${tree.meta?.name ?? treeMeta.id}, infoHash=${infoHash}`);
+
           const cachedMeta: CachedTree = {
             ownerAddress: follow.address,
             treeId: treeMeta.id,
+            treeName: tree.meta?.name,
             lastAccessed: Date.now(),
             totalSize: treeMeta.totalSize,
             infohash: infoHash,
@@ -117,6 +158,7 @@ export async function checkFollowUpdates(
           };
 
           await store.cache.put(cachedMeta, tree);
+          console.log(`[follow] Cached tree ${treeMeta.id}`);
         } catch (err) {
           console.error(`[follow] Failed to resolve tree ${treeMeta.id} from ${follow.address}:`, err);
         }
@@ -125,19 +167,18 @@ export async function checkFollowUpdates(
       // Update follow record
       follow.lastSeenSeq = seq;
       follow.lastChecked = Date.now();
-      follow.trackedTrees = forest.trees
-        .filter((t) => t.visibility === 'public')
-        .map((t) => ({
-          treeId: t.id,
-          lastSeenSeq: seq,
-          cached: true,
-        }));
+      follow.trackedTrees = publicTrees.map((t) => ({
+        treeId: t.id,
+        lastSeenSeq: seq,
+        cached: true,
+      }));
       await store.follows.update(follow);
 
-      console.log(`[follow] Updated follow ${follow.address} to seq=${seq}`);
+      console.log(`[follow] Updated follow ${follow.address.slice(0, 16)} to seq=${seq}`);
     } catch (err) {
       console.error(`[follow] Failed to check updates for ${follow.address}:`, err);
-      // Skip this user, continue to next
     }
   }
+
+  console.log('[follow] Update check complete');
 }
