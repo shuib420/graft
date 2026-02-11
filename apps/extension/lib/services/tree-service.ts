@@ -12,9 +12,10 @@ import type {
   NodeId,
   SnipData,
 } from '@kt/core';
-import { generateTreeId, generateNodeId } from '@kt/core';
+import { generateTreeId, generateNodeId, bytesToHex, deriveForestKey } from '@kt/core';
 import { getStore } from '../storage';
 import { markTreeDirty } from './publish-service';
+import { isUnlocked, getCurrentIdentity } from './identity-service';
 
 // ─── Tree Operations ─────────────────────────────────────────────
 
@@ -62,7 +63,7 @@ export async function createTree(
   await store.trees.create(tree);
   await store.nodes.create(treeId, rootNode);
   await store.search.index(treeId, rootNode);
-  await syncForest();
+  await syncForests();
 
   return tree;
 }
@@ -77,14 +78,14 @@ export async function renameTree(treeId: TreeId, name: string): Promise<void> {
   tree.meta.name = name;
   tree.meta.updated = Date.now();
   await store.trees.update(tree);
-  await syncForest();
+  await syncForests();
   await markTreeDirty(treeId);
 }
 
 export async function deleteTree(treeId: TreeId): Promise<void> {
   const store = getStore();
   await store.trees.delete(treeId);
-  await syncForest();
+  await syncForests();
 }
 
 export async function listTrees(): Promise<TreeMeta[]> {
@@ -118,15 +119,17 @@ export async function createBranch(
     updated: now,
   };
 
-  await store.nodes.create(treeId, node);
-
-  const parent = await store.nodes.get(treeId, parentId);
-  if (!parent) {
-    throw new Error(`Parent node ${parentId} not found in tree ${treeId}`);
+  // Atomic: create node + update parent children in one transaction
+  if (store.nodes.createWithParentUpdate) {
+    await store.nodes.createWithParentUpdate(treeId, node, parentId);
+  } else {
+    await store.nodes.create(treeId, node);
+    const parent = await store.nodes.get(treeId, parentId);
+    if (!parent) throw new Error(`Parent node ${parentId} not found in tree ${treeId}`);
+    parent.children.push(nodeId);
+    parent.updated = now;
+    await store.nodes.update(treeId, parent);
   }
-  parent.children.push(nodeId);
-  parent.updated = now;
-  await store.nodes.update(treeId, parent);
 
   const tree = await store.trees.get(treeId);
   if (!tree) {
@@ -166,15 +169,17 @@ export async function createSnip(
     note,
   };
 
-  await store.nodes.create(treeId, node);
-
-  const parent = await store.nodes.get(treeId, parentId);
-  if (!parent) {
-    throw new Error(`Parent node ${parentId} not found in tree ${treeId}`);
+  // Atomic: create node + update parent children in one transaction
+  if (store.nodes.createWithParentUpdate) {
+    await store.nodes.createWithParentUpdate(treeId, node, parentId);
+  } else {
+    await store.nodes.create(treeId, node);
+    const parent = await store.nodes.get(treeId, parentId);
+    if (!parent) throw new Error(`Parent node ${parentId} not found in tree ${treeId}`);
+    parent.children.push(nodeId);
+    parent.updated = now;
+    await store.nodes.update(treeId, parent);
   }
-  parent.children.push(nodeId);
-  parent.updated = now;
-  await store.nodes.update(treeId, parent);
 
   const tree = await store.trees.get(treeId);
   if (!tree) {
@@ -295,7 +300,20 @@ export async function moveNode(
   newParentId: NodeId,
   index: number,
 ): Promise<void> {
+  if (nodeId === newParentId) {
+    throw new Error('Cannot move a node into itself');
+  }
+
+  // Circular move check: walk from newParentId up to root
   const store = getStore();
+  let current = await store.nodes.get(treeId, newParentId);
+  while (current && current.parentId !== null) {
+    if (current.parentId === nodeId) {
+      throw new Error('Cannot move a node into its own descendant');
+    }
+    current = await store.nodes.get(treeId, current.parentId);
+  }
+
   await store.nodes.move(treeId, nodeId, newParentId, index);
 
   const tree = await store.trees.get(treeId);
@@ -335,12 +353,9 @@ export async function setTreeVisibility(
   tree.meta.visibility = visibility;
   tree.meta.updated = Date.now();
   await store.trees.update(tree);
-  await syncForest();
+  await syncForests();
 
-  if (visibility === 'public') {
-    // Becoming public → mark for publishing
-    await markTreeDirty(treeId);
-  } else if (wasPublic) {
+  if (visibility !== 'public' && wasPublic) {
     // Was public, now private → stop seeding
     try {
       await chrome.runtime.sendMessage({
@@ -359,7 +374,7 @@ export async function getOrCreateForest(
   ownerAddress: Address,
 ): Promise<Forest> {
   const store = getStore();
-  let forest = await store.forest.get();
+  let forest = await store.forest.getPublic();
 
   if (!forest) {
     forest = {
@@ -371,24 +386,57 @@ export async function getOrCreateForest(
     };
   }
 
-  // Sync trees list from store
+  // Only include public trees in the public forest
   const treeMetas = await store.trees.list();
-  forest.trees = treeMetas;
+  forest.trees = treeMetas.filter((t) => t.visibility === 'public');
   forest.updated = Date.now();
 
-  await store.forest.save(forest);
+  await store.forest.savePublic(forest);
   return forest;
 }
 
-export async function syncForest(): Promise<void> {
+/**
+ * Sync both public and private forests from the current tree list.
+ * Public forest: only public trees, stored as plaintext.
+ * Private forest: non-public trees, encrypted with NaCl secretbox.
+ */
+export async function syncForests(): Promise<void> {
   const store = getStore();
-  const forest = await store.forest.get();
-  if (!forest) {
-    return; // No identity yet
-  }
+  if (!isUnlocked()) return;
 
+  const identity = getCurrentIdentity();
+  const owner = bytesToHex(identity.signingPublicKey);
+  const now = Date.now();
   const treeMetas = await store.trees.list();
-  forest.trees = treeMetas;
-  forest.updated = Date.now();
-  await store.forest.save(forest);
+
+  // --- Public forest: only public trees ---
+  let publicForest = await store.forest.getPublic();
+  if (!publicForest) {
+    publicForest = {
+      version: 1,
+      owner,
+      created: now,
+      updated: now,
+      trees: [],
+    };
+  }
+  publicForest.trees = treeMetas.filter((t) => t.visibility === 'public');
+  publicForest.updated = now;
+  await store.forest.savePublic(publicForest);
+
+  // --- Private forest: non-public trees, encrypted ---
+  const forestKey = deriveForestKey(identity.signingSecretKey);
+  let privateForest = await store.forest.getPrivate(forestKey);
+  if (!privateForest) {
+    privateForest = {
+      version: 1,
+      owner,
+      created: now,
+      updated: now,
+      trees: [],
+    };
+  }
+  privateForest.trees = treeMetas.filter((t) => t.visibility !== 'public');
+  privateForest.updated = now;
+  await store.forest.savePrivate(privateForest, forestKey);
 }

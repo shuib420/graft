@@ -194,6 +194,39 @@ class DexieNodeStore implements INodeStore {
     });
   }
 
+  async createWithParentUpdate(treeId: TreeId, node: Node, parentId: NodeId): Promise<void> {
+    await this.db.transaction('rw', this.db.nodes, async () => {
+      await this.db.nodes.add({
+        id: this.key(treeId, node.id),
+        treeId,
+        nodeId: node.id,
+        parentId: node.parentId,
+        type: node.type,
+        title: node.title,
+        data: JSON.stringify(node),
+        created: node.created,
+        updated: node.updated,
+      });
+
+      const parentRow = await this.db.nodes.get(this.key(treeId, parentId));
+      if (!parentRow) throw new Error(`Parent node ${parentId} not found in tree ${treeId}`);
+      const parent: Node = JSON.parse(parentRow.data);
+      parent.children.push(node.id);
+      parent.updated = node.created;
+      await this.db.nodes.put({
+        id: this.key(treeId, parent.id),
+        treeId,
+        nodeId: parent.id,
+        parentId: parent.parentId,
+        type: parent.type,
+        title: parent.title,
+        data: JSON.stringify(parent),
+        created: parent.created,
+        updated: parent.updated,
+      });
+    });
+  }
+
   async update(treeId: TreeId, node: Node): Promise<void> {
     await this.db.nodes.put({
       id: this.key(treeId, node.id),
@@ -218,13 +251,26 @@ class DexieNodeStore implements INodeStore {
       if (!node) throw new Error(`Node ${nodeId} not found`);
 
       const oldParentId = node.parentId;
+      const sameParent = oldParentId === newParentId;
 
       // Remove from old parent's children
       if (oldParentId) {
         const oldParent = await this.get(treeId, oldParentId);
         if (oldParent) {
+          const oldIndex = oldParent.children.indexOf(nodeId);
           oldParent.children = oldParent.children.filter((id) => id !== nodeId);
           oldParent.updated = Date.now();
+
+          if (sameParent) {
+            // Adjust index: if we removed from before the target, shift down by 1
+            const adjustedIndex = oldIndex < index ? index - 1 : index;
+            oldParent.children.splice(adjustedIndex, 0, nodeId);
+            await this.update(treeId, oldParent);
+            node.updated = Date.now();
+            await this.update(treeId, node);
+            return;
+          }
+
           await this.update(treeId, oldParent);
         }
       }

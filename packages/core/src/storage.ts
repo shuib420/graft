@@ -31,8 +31,10 @@ export interface IIdentityStore {
 }
 
 export interface IForestStore {
-  get(): Promise<Forest | null>;
-  save(forest: Forest): Promise<void>;
+  getPublic(): Promise<Forest | null>;
+  savePublic(forest: Forest): Promise<void>;
+  getPrivate(key: Uint8Array): Promise<Forest | null>;
+  savePrivate(forest: Forest, key: Uint8Array): Promise<void>;
 }
 
 export interface ITreeStore {
@@ -50,6 +52,7 @@ export interface INodeStore {
   update(treeId: TreeId, node: Node): Promise<void>;
   delete(treeId: TreeId, nodeId: NodeId): Promise<void>;
   move(treeId: TreeId, nodeId: NodeId, newParentId: NodeId, index: number): Promise<void>;
+  createWithParentUpdate?(treeId: TreeId, node: Node, parentId: NodeId): Promise<void>;
 }
 
 export interface IBlobStore {
