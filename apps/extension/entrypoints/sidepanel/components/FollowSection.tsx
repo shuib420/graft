@@ -49,6 +49,22 @@ export function FollowSection({ onShowFollowDialog, onSelectCachedTree }: Follow
     loadFollows();
   }, [loadFollows]);
 
+  // Listen for FOLLOW_CHANGED notifications from background
+  useEffect(() => {
+    function onMessage(message: { type: string }) {
+      if (message.type === 'FOLLOW_CHANGED') {
+        loadFollows();
+        // Also refresh cached trees for expanded follows
+        setCachedTreesMap(new Map());
+      }
+    }
+
+    browser.runtime.onMessage.addListener(onMessage);
+    return () => {
+      browser.runtime.onMessage.removeListener(onMessage);
+    };
+  }, [loadFollows]);
+
   async function toggleFollow(address: string) {
     const next = new Set(expandedFollows);
     if (next.has(address)) {

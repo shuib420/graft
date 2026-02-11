@@ -101,6 +101,12 @@ function serializeIdentity(): { signingPublicKey: string; signingSecretKey: stri
   };
 }
 
+// --- Broadcast notifications to UI components ---
+
+function notifyUI(type: string, data?: Record<string, unknown>): void {
+  browser.runtime.sendMessage({ type, data }).catch(() => {});
+}
+
 // --- Message handling ---
 
 async function handleMessage(
@@ -123,16 +129,19 @@ async function handleMessage(
       case 'TREE_CREATE': {
         const d = data as Message<'TREE_CREATE'>['data'];
         const result = await createTree(d.name, d.icon, d.visibility);
+        notifyUI('TREE_CHANGED', { treeId: result.id });
         return { ok: true, data: result };
       }
       case 'TREE_RENAME': {
         const d = data as Message<'TREE_RENAME'>['data'];
         await renameTree(d.treeId, d.name);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
       case 'TREE_DELETE': {
         const d = data as Message<'TREE_DELETE'>['data'];
         await deleteTree(d.treeId);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
 
@@ -150,6 +159,7 @@ async function handleMessage(
       case 'NODE_CREATE_BRANCH': {
         const d = data as Message<'NODE_CREATE_BRANCH'>['data'];
         const result = await createBranch(d.treeId, d.parentId, d.title);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true, data: result };
       }
       case 'NODE_CREATE_SNIP': {
@@ -161,26 +171,31 @@ async function handleMessage(
           d.snipData,
           d.note,
         );
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true, data: result };
       }
       case 'NODE_RENAME': {
         const d = data as Message<'NODE_RENAME'>['data'];
         await renameNode(d.treeId, d.nodeId, d.title);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
       case 'NODE_DELETE': {
         const d = data as Message<'NODE_DELETE'>['data'];
         await deleteNode(d.treeId, d.nodeId);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
       case 'NODE_MOVE': {
         const d = data as Message<'NODE_MOVE'>['data'];
         await moveNode(d.treeId, d.nodeId, d.newParentId, d.index);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
       case 'NODE_UPDATE_NOTE': {
         const d = data as Message<'NODE_UPDATE_NOTE'>['data'];
         await updateNodeNote(d.treeId, d.nodeId, d.note);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
 
@@ -273,6 +288,7 @@ async function handleMessage(
       case 'TREE_SET_VISIBILITY': {
         const d = data as Message<'TREE_SET_VISIBILITY'>['data'];
         await setTreeVisibility(d.treeId, d.visibility);
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
         return { ok: true };
       }
 
@@ -341,11 +357,17 @@ async function handleMessage(
       case 'FOLLOW_ADD': {
         const d = data as Message<'FOLLOW_ADD'>['data'];
         const result = await addFollow(d.address, d.displayName);
+        notifyUI('FOLLOW_CHANGED');
+        // Trigger immediate content check in the background (don't await — let UI respond fast)
+        checkFollowUpdates(sendToOffscreen)
+          .then(() => notifyUI('FOLLOW_CHANGED'))
+          .catch((err) => console.warn('[background] Initial follow check failed:', err));
         return { ok: true, data: result };
       }
       case 'FOLLOW_REMOVE': {
         const d = data as Message<'FOLLOW_REMOVE'>['data'];
         await removeFollow(d.address);
+        notifyUI('FOLLOW_CHANGED');
         return { ok: true };
       }
       case 'FOLLOW_LIST': {
