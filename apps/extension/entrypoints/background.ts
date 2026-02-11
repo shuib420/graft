@@ -803,6 +803,22 @@ export default defineBackground(() => {
     }
   });
 
+  // Helper: retry sending CAPTURE_READY until side panel listener is ready
+  async function sendCaptureReady(captureData: any): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      try {
+        await browser.runtime.sendMessage({
+          type: 'CAPTURE_READY',
+          data: captureData,
+        });
+        return;
+      } catch {
+        if (i < 4) await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    console.warn('[background] CAPTURE_READY: side panel never ready after retries');
+  }
+
   // 3. Handle context menu clicks
   browser.contextMenus.onClicked.addListener((info, tab) => {
     if (!tab?.id) return;
@@ -838,14 +854,7 @@ export default defineBackground(() => {
         // Side panel may already be open or API unavailable
       }
 
-      setTimeout(() => {
-        browser.runtime
-          .sendMessage({
-            type: 'CAPTURE_READY',
-            data: captureData,
-          })
-          .catch(() => {});
-      }, 300);
+      sendCaptureReady(captureData);
     })().catch((e) => {
       console.error('[background] Capture failed:', e);
     });
@@ -881,14 +890,7 @@ export default defineBackground(() => {
         // Side panel may already be open
       }
 
-      setTimeout(() => {
-        browser.runtime
-          .sendMessage({
-            type: 'CAPTURE_READY',
-            data: captureData,
-          })
-          .catch(() => {});
-      }, 300);
+      sendCaptureReady(captureData);
     } catch (e) {
       console.error('[background] Keyboard capture failed:', e);
     }

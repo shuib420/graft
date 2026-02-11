@@ -46,8 +46,9 @@ export interface IResolver {
 
 /**
  * Compute the BEP 44 target hash for a mutable item.
- * target = SHA-1(publicKey) when no salt,
- * target = SHA-1(publicKey + salt) when salt provided.
+ * Per BEP 44: target = SHA-1(publicKey) when no salt,
+ *             target = SHA-1(publicKey + salt) when salt provided.
+ * Salt is the raw bytes (e.g. UTF-8 encoded treeId for per-tree entries).
  */
 export function computeTarget(publicKey: Uint8Array, salt?: Uint8Array): string {
   const input = salt ? concatBytes(publicKey, salt) : publicKey;

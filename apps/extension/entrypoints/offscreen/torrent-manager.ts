@@ -93,6 +93,9 @@ export class TorrentManager {
 
     // 4. Sign and publish to DHT
     const seq = await incrementSeq(tree.id);
+    // NOTE: BEP 46 specifies v = bencode({"ih": <20-byte infohash>}).
+    // We store raw infohash bytes for simplicity since our relay is private.
+    // For public BEP 46 interop, wrap in: benEncode({ ih: infoHashBytes })
     const infoHashBytes = hexToBytes(torrent.infoHash);
     const salt = encode(tree.id);
 
