@@ -1,5 +1,6 @@
 // WebSocketResolver — IResolver implementation for browser extension.
 // Connects to a stateless DHT relay server via WebSocket.
+// Supports subscribing to targets for push notifications.
 
 import type { IResolver, DHTPutParams, DHTGetResult } from '@kt/core';
 import { bytesToHex, hexToBytes } from '@kt/core';
@@ -16,6 +17,15 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+// Push notification from relay when a subscribed target is updated
+export interface UpdateNotification {
+  target: string;
+  seq: number;
+  v: string; // hex-encoded new value (infohash)
+}
+
+export type UpdateHandler = (notification: UpdateNotification) => void;
+
 export class WebSocketResolver implements IResolver {
   private ws: WebSocket | null = null;
   private connected = false;
@@ -25,9 +35,19 @@ export class WebSocketResolver implements IResolver {
   private msgId = 0;
   private reconnecting = false;
   private destroyed = false;
+  private subscribedTargets = new Set<string>();
+  private updateHandler: UpdateHandler | null = null;
 
   constructor(relays?: string[]) {
     this.relays = relays && relays.length > 0 ? relays : DEFAULT_RELAYS;
+  }
+
+  /**
+   * Set handler for push notifications from the relay.
+   * Called when a subscribed target gets updated by another client.
+   */
+  onUpdate(handler: UpdateHandler): void {
+    this.updateHandler = handler;
   }
 
   async connect(): Promise<void> {
@@ -42,6 +62,33 @@ export class WebSocketResolver implements IResolver {
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  /**
+   * Subscribe to push notifications for DHT targets.
+   * When another client publishes to any of these targets, we get notified.
+   */
+  async subscribe(targets: string[]): Promise<void> {
+    for (const t of targets) this.subscribedTargets.add(t);
+    if (!this.connected) return;
+    const msg = {
+      id: this.nextId(),
+      action: 'subscribe',
+      targets,
+    };
+    await this.send(msg);
+    console.log(`[dht-bridge] Subscribed to ${targets.length} targets`);
+  }
+
+  async unsubscribe(targets: string[]): Promise<void> {
+    for (const t of targets) this.subscribedTargets.delete(t);
+    if (!this.connected) return;
+    const msg = {
+      id: this.nextId(),
+      action: 'unsubscribe',
+      targets,
+    };
+    await this.send(msg).catch(() => {}); // best-effort
   }
 
   async put(params: DHTPutParams): Promise<string> {
@@ -60,10 +107,12 @@ export class WebSocketResolver implements IResolver {
         if (params.salt) {
           msg.salt = bytesToHex(params.salt);
         }
+        console.log(`[dht-bridge] PUT seq=${params.seq} v=${(msg.v as string).slice(0, 16)}...`);
         const res = await this.send(msg);
         if (!res.ok) {
           throw new Error(`DHT put failed: ${res.error}`);
         }
+        console.log(`[dht-bridge] PUT success, hash=${res.hash}`);
         return res.hash as string;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
@@ -79,6 +128,7 @@ export class WebSocketResolver implements IResolver {
   }
 
   async get(target: string): Promise<DHTGetResult | null> {
+    console.log(`[dht-bridge] GET target=${target}`);
     const msg = {
       id: this.nextId(),
       action: 'get',
@@ -86,9 +136,14 @@ export class WebSocketResolver implements IResolver {
     };
     const res = await this.send(msg);
     if (!res.ok) {
+      console.warn(`[dht-bridge] GET failed: ${res.error}`);
       throw new Error(`DHT get failed: ${res.error}`);
     }
-    if (!res.data) return null;
+    if (!res.data) {
+      console.log('[dht-bridge] GET returned no data (not found in DHT)');
+      return null;
+    }
+    console.log(`[dht-bridge] GET success: seq=${(res.data as any).seq}`);
     const d = res.data as {
       k: string;
       v: string;
@@ -128,11 +183,36 @@ export class WebSocketResolver implements IResolver {
         this.connected = true;
         this.reconnecting = false;
         resolve();
+
+        // Re-subscribe to all targets after reconnect
+        if (this.subscribedTargets.size > 0) {
+          const targets = Array.from(this.subscribedTargets);
+          this.send({
+            id: this.nextId(),
+            action: 'subscribe',
+            targets,
+          }).then(() => {
+            console.log(`[dht-bridge] Re-subscribed to ${targets.length} targets after reconnect`);
+          }).catch((err) => {
+            console.warn('[dht-bridge] Failed to re-subscribe after reconnect:', err);
+          });
+        }
       };
 
       this.ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data as string);
+
+          // Check if this is a push notification (no id, has type: 'update')
+          if (data.type === 'update' && data.target) {
+            console.log(`[dht-bridge] Push notification: target=${data.target.slice(0, 16)}... seq=${data.seq}`);
+            if (this.updateHandler) {
+              this.updateHandler(data as UpdateNotification);
+            }
+            return;
+          }
+
+          // Regular request/response
           const req = this.pending.get(data.id);
           if (req) {
             clearTimeout(req.timer);
@@ -196,7 +276,7 @@ export class WebSocketResolver implements IResolver {
   }
 
   private rejectAllPending(reason: string): void {
-    for (const [id, req] of this.pending) {
+    for (const [_id, req] of this.pending) {
       clearTimeout(req.timer);
       req.reject(new Error(reason));
     }

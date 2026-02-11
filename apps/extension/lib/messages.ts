@@ -84,6 +84,7 @@ export type MessageType =
   | 'P2P_REPUBLISH_ALL'
   | 'P2P_SEED_STATUS'
   | 'P2P_STOP_SEEDING'
+  | 'P2P_PUBLISH_NOW'
   // Phase 2: Follows
   | 'FOLLOW_ADD'
   | 'FOLLOW_REMOVE'
@@ -93,7 +94,14 @@ export type MessageType =
   | 'TREE_SET_VISIBILITY'
   // Phase 2: Cached trees
   | 'CACHED_TREE_GET'
-  | 'CACHED_TREES_LIST';
+  | 'CACHED_TREES_LIST'
+  // Phase 2: Push notifications
+  | 'P2P_UPDATE_RECEIVED'
+  | 'FOLLOW_CHANGED'
+  // Debug
+  | 'DEBUG_GET_LOGS'
+  | 'DEBUG_COLLECT_OFFSCREEN_LOGS'
+  | 'DEBUG_CLEAR_LOGS';
 
 // --- Request/Response Map ---
 
@@ -205,7 +213,7 @@ export interface MessageMap {
   P2P_PUBLISH_TREE: { req: { treeId: TreeId }; res: { infoHash: string; seq: number } };
   P2P_PUBLISH_FOREST: { req: Record<string, never>; res: { infoHash: string; seq: number } };
   P2P_RESOLVE_TREE: {
-    req: { ownerAddress: Address; treeId: TreeId };
+    req: { ownerAddress: Address; treeId: TreeId; infoHash?: string };
     res: ResolveResult | null;
   };
   P2P_RESOLVE_FOREST: {
@@ -218,6 +226,7 @@ export interface MessageMap {
     res: { connected: boolean; seeds: SeedingInfo[] };
   };
   P2P_STOP_SEEDING: { req: { treeId: TreeId }; res: void };
+  P2P_PUBLISH_NOW: { req: { treeId: TreeId }; res: { infoHash: string; seq: number } };
 
   // Phase 2: Follows
   FOLLOW_ADD: { req: { address: Address; displayName?: string }; res: Follow };
@@ -240,6 +249,21 @@ export interface MessageMap {
     req: { ownerAddress?: Address };
     res: CachedTree[];
   };
+
+  // Push notifications (fire-and-forget, no response expected)
+  P2P_UPDATE_RECEIVED: { req: { address: Address; treeId: TreeId }; res: void };
+  FOLLOW_CHANGED: { req: Record<string, never>; res: void };
+
+  // Debug
+  DEBUG_GET_LOGS: {
+    req: Record<string, never>;
+    res: import('./debug/types').DebugCollectResponse;
+  };
+  DEBUG_COLLECT_OFFSCREEN_LOGS: {
+    req: Record<string, never>;
+    res: import('./debug/types').DebugCollectResponse;
+  };
+  DEBUG_CLEAR_LOGS: { req: Record<string, never>; res: void };
 }
 
 // --- Wire format ---

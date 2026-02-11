@@ -1,4 +1,3 @@
-import { h } from 'preact';
 import { useState, useEffect, useRef, useCallback } from 'preact/hooks';
 import type { TreeId, NodeId, SearchResult, TextRange } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';

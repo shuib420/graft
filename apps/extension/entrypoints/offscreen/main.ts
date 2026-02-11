@@ -7,6 +7,9 @@ import type { SeedingInfo } from './torrent-manager';
 import { getStore } from '../../lib/storage';
 import type { Identity } from '@kt/core';
 import { hexToBytes } from '@kt/core';
+import { installLogInterceptor, getAndDrainLogs, clearLogs } from '../../lib/debug/log-interceptor';
+
+installLogInterceptor('offscreen');
 
 let resolver: WebSocketResolver | null = null;
 let torrentManager: TorrentManager | null = null;
@@ -208,6 +211,15 @@ async function handleMessage(message: { type: string; data?: any }): Promise<any
         connected: resolver?.isConnected() ?? false,
         seeding: torrentManager?.getStatus().length ?? 0,
       };
+    }
+
+    case 'DEBUG_COLLECT_OFFSCREEN_LOGS': {
+      return { ok: true, logs: getAndDrainLogs(), messages: [] };
+    }
+
+    case 'DEBUG_CLEAR_LOGS': {
+      clearLogs();
+      return { ok: true };
     }
 
     default:

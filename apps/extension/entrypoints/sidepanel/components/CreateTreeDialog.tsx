@@ -1,4 +1,3 @@
-import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
 import type { TreeVisibility } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';

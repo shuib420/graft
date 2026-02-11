@@ -80,6 +80,7 @@ export {
   concatBytes,
   signDHTValue,
   verifyDHTValue,
+  deriveForestKey,
 } from './crypto.js';
 
 // IDs

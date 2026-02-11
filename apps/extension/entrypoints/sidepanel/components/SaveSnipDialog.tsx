@@ -1,5 +1,4 @@
-import { h } from 'preact';
-import { useState, useEffect, useRef, useCallback } from 'preact/hooks';
+import { useState, useEffect, useRef } from 'preact/hooks';
 import type { TreeId, NodeId, TreeMeta, Node, SearchResult } from '@kt/core';
 import type { CaptureResult } from '../../../lib/capture/types';
 import type { SnipData } from '@kt/core';

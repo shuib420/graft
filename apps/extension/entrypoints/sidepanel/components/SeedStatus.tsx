@@ -1,4 +1,3 @@
-import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { sendMessage } from '../../../lib/messages';
 import type { SeedingInfo } from '../../../lib/messages';
@@ -40,11 +39,26 @@ interface SeedStatusProps {
   address?: string | null;
 }
 
+const TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.webtorrent.dev',
+];
+
+function buildMagnetURI(infoHash: string): string {
+  const params = [`xt=urn:btih:${infoHash}`];
+  for (const tr of TRACKERS) {
+    params.push(`tr=${encodeURIComponent(tr)}`);
+  }
+  return `magnet:?${params.join('&')}`;
+}
+
 export function SeedStatus({ address }: SeedStatusProps) {
   const [connected, setConnected] = useState(false);
   const [seeds, setSeeds] = useState<SeedingInfo[]>([]);
   const [copied, setCopied] = useState(false);
   const [showQR, setShowQR] = useState(false);
+  const [showSeeds, setShowSeeds] = useState(false);
+  const [copiedMagnet, setCopiedMagnet] = useState<string | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -74,6 +88,17 @@ export function SeedStatus({ address }: SeedStatusProps) {
       setTimeout(() => setCopied(false), 2000);
     } catch {
       // Fallback: select text
+    }
+  }
+
+  async function copyMagnetForSeed(infoHash: string) {
+    const magnet = buildMagnetURI(infoHash);
+    try {
+      await navigator.clipboard.writeText(magnet);
+      setCopiedMagnet(infoHash);
+      setTimeout(() => setCopiedMagnet(null), 2000);
+    } catch {
+      console.log('[SeedStatus] Magnet URI:', magnet);
     }
   }
 
@@ -125,7 +150,11 @@ export function SeedStatus({ address }: SeedStatusProps) {
           </div>
         </div>
       )}
-      <div class="seed-status">
+      <div
+        class="seed-status"
+        onClick={() => seeds.length > 0 && setShowSeeds(!showSeeds)}
+        style={seeds.length > 0 ? 'cursor: pointer;' : ''}
+      >
         <span
           class={`seed-status-dot ${connected ? 'connected' : 'disconnected'}`}
           title={connected ? 'Relay connected' : 'Relay disconnected'}
@@ -137,7 +166,37 @@ export function SeedStatus({ address }: SeedStatusProps) {
               ? 'Connected, no seeds'
               : 'Not connected'}
         </span>
+        {seeds.length > 0 && (
+          <span class="seed-status-expand">{showSeeds ? '\u25BC' : '\u25B6'}</span>
+        )}
       </div>
+      {showSeeds && seeds.length > 0 && (
+        <div class="seed-details">
+          {seeds.map((s) => (
+            <div key={s.infoHash} class="seed-detail-row">
+              <span class="seed-detail-id" title={s.treeId}>
+                {s.treeId === '__forest__' ? 'Forest' : s.treeId.slice(0, 12)}
+              </span>
+              <span class="seed-detail-hash" title={s.infoHash}>
+                {s.infoHash.slice(0, 8)}...
+              </span>
+              <span class="seed-detail-peers">
+                {s.numPeers}p
+              </span>
+              <button
+                class="btn btn-icon btn-xs"
+                title={copiedMagnet === s.infoHash ? 'Copied!' : 'Copy magnet URI'}
+                onClick={(e: Event) => {
+                  e.stopPropagation();
+                  copyMagnetForSeed(s.infoHash);
+                }}
+              >
+                {copiedMagnet === s.infoHash ? '\u2713' : '\u{1F9F2}'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

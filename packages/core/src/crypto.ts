@@ -1,5 +1,6 @@
 import nacl from 'tweetnacl';
 import { argon2id } from '@noble/hashes/argon2';
+import { sha256 } from '@noble/hashes/sha256';
 import { benEncode } from './bencode.js';
 
 /**
@@ -141,6 +142,15 @@ export function verifyDHTValue(
 ): boolean {
   const buf = buildBEP44Buffer(seq, v, salt);
   return nacl.sign.detached.verify(buf, sig, publicKey);
+}
+
+/**
+ * Derive a deterministic 32-byte symmetric key for private forest encryption.
+ * Uses SHA-256 with domain separation to avoid key reuse across contexts.
+ */
+export function deriveForestKey(signingSecretKey: Uint8Array): Uint8Array {
+  const seed = signingSecretKey.slice(0, 32); // ed25519 seed
+  return sha256(concatBytes(encode('graft:private-forest'), seed));
 }
 
 /**

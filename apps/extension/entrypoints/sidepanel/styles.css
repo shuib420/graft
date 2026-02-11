@@ -545,6 +545,14 @@ body {
   letter-spacing: 0.05em;
 }
 
+.tree-section-hint {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: var(--text-xs);
+  opacity: 0.7;
+}
+
 /* ── Cards ──────────────────────────────────────────── */
 .card {
   background: var(--color-bg-secondary);
@@ -1622,4 +1630,465 @@ input:focus:not(:focus-visible) {
 .seed-status-text {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
+  flex: 1;
+}
+
+.seed-status-expand {
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+  flex-shrink: 0;
+}
+
+/* ── Seed Details (expandable list) ──────────────── */
+.seed-details {
+  padding: 0 var(--space-4) var(--space-2);
+  border-top: 1px solid var(--color-border-light);
+}
+
+.seed-detail-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px 0;
+  font-size: var(--text-xs);
+}
+
+.seed-detail-id {
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seed-detail-hash {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+}
+
+.seed-detail-peers {
+  color: var(--color-accent);
+  min-width: 20px;
+  text-align: right;
+}
+
+/* ── Magnet Copy Button ─────────────────────────── */
+.magnet-copy {
+  opacity: 0.4;
+  transition: opacity var(--transition-fast);
+  font-size: var(--text-sm);
+}
+
+.tree-item:hover .magnet-copy {
+  opacity: 0.7;
+}
+
+.magnet-copy:hover {
+  opacity: 1 !important;
+}
+
+.btn-xs {
+  padding: 1px 3px;
+  font-size: var(--text-xs);
+  min-height: auto;
+  line-height: 1;
+}
+
+/* ── Debug Panel ─────────────────────────────────── */
+
+.debug-toggle {
+  position: fixed;
+  bottom: 8px;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  opacity: 0.4;
+  transition: opacity var(--transition-fast), box-shadow var(--transition-fast);
+  z-index: 200;
+  padding: 0;
+  line-height: 1;
+}
+
+.debug-toggle:hover {
+  opacity: 1;
+  box-shadow: var(--shadow-md);
+}
+
+.debug-toggle.active {
+  opacity: 0.9;
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.debug-panel {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 50%;
+  background: var(--color-bg);
+  border-top: 2px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  z-index: 150;
+  animation: debugSlideUp var(--duration-slow) var(--ease-out);
+}
+
+@keyframes debugSlideUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+/* Status bar */
+.debug-status-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+}
+
+.debug-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.debug-status-dot.connected {
+  background: var(--color-success);
+  box-shadow: 0 0 4px var(--color-success);
+}
+
+.debug-status-dot.disconnected {
+  background: var(--color-text-tertiary);
+}
+
+.debug-status-label {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.debug-status-stats {
+  color: var(--color-text-tertiary);
+}
+
+.debug-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+  gap: var(--space-2);
+}
+
+.debug-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.debug-sep {
+  color: var(--color-border);
+  font-size: var(--text-xs);
+  margin: 0 2px;
+}
+
+.debug-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+/* Search input in toolbar */
+.debug-search {
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text);
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  outline: none;
+  width: 100px;
+  min-width: 60px;
+  flex-shrink: 1;
+  transition: border-color var(--transition-fast), width var(--transition-fast);
+}
+
+.debug-search:focus {
+  border-color: var(--color-accent);
+  width: 140px;
+}
+
+.debug-search::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.debug-chip {
+  padding: 1px 6px;
+  font-size: var(--text-xs);
+  font-family: inherit;
+  font-weight: 500;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  line-height: 1.4;
+}
+
+.debug-chip:hover {
+  border-color: var(--color-text-secondary);
+  color: var(--color-text-secondary);
+}
+
+.debug-chip.active {
+  color: var(--color-text-inverse);
+}
+
+/* Source chip colors */
+.debug-chip-source-background.active {
+  background: var(--graft-green-600);
+  border-color: var(--graft-green-600);
+}
+.debug-chip-source-offscreen.active {
+  background: var(--graft-sap-600);
+  border-color: var(--graft-sap-600);
+}
+.debug-chip-source-sidepanel.active {
+  background: var(--graft-bark-600);
+  border-color: var(--graft-bark-600);
+}
+
+/* Level chip colors */
+.debug-chip-level-log.active {
+  background: var(--color-text-secondary);
+  border-color: var(--color-text-secondary);
+}
+.debug-chip-level-warn.active {
+  background: var(--graft-sap-500);
+  border-color: var(--graft-sap-500);
+}
+.debug-chip-level-error.active {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
+/* Tag filter chips */
+.debug-tag-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.debug-tag-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.debug-tag-chip {
+  padding: 1px 6px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 500;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.debug-tag-chip:hover {
+  border-color: var(--color-text-secondary);
+  color: var(--color-text-secondary);
+}
+
+.debug-tag-chip.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-inverse);
+}
+
+.debug-log-area {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  padding: var(--space-1) 0;
+}
+
+.debug-log-area::-webkit-scrollbar {
+  width: 6px;
+}
+.debug-log-area::-webkit-scrollbar-track {
+  background: transparent;
+}
+.debug-log-area::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 3px;
+}
+
+.debug-empty {
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-family);
+  font-size: var(--text-sm);
+}
+
+.debug-log-row,
+.debug-msg-row {
+  padding: 1px var(--space-2);
+  cursor: pointer;
+}
+
+.debug-log-row:hover,
+.debug-msg-row:hover {
+  background: var(--color-bg-hover);
+}
+
+/* Main line within a row — wraps instead of truncating */
+.debug-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: normal;
+  word-break: break-all;
+}
+
+/* Source color coding on left border */
+.debug-source-background { border-left: 3px solid var(--graft-green-500); }
+.debug-source-offscreen { border-left: 3px solid var(--graft-sap-500); }
+.debug-source-sidepanel { border-left: 3px solid var(--graft-bark-500); }
+
+/* Level row tinting */
+.debug-level-warn { background: rgba(212, 160, 23, 0.06); }
+.debug-level-error { background: rgba(196, 69, 54, 0.08); }
+
+.debug-msg-row {
+  font-style: italic;
+  background: rgba(45, 138, 82, 0.04);
+  border-left: 3px solid var(--color-accent);
+}
+
+.debug-ts {
+  color: var(--color-text-tertiary);
+  flex-shrink: 0;
+  min-width: 75px;
+}
+
+.debug-level-badge {
+  flex-shrink: 0;
+  min-width: 32px;
+  font-weight: 600;
+  font-size: 10px;
+}
+
+.debug-level-badge.debug-level-log { color: var(--color-text-secondary); }
+.debug-level-badge.debug-level-warn { color: var(--graft-sap-500); }
+.debug-level-badge.debug-level-error { color: var(--color-danger); }
+.debug-level-badge.debug-level-msg { color: var(--color-accent); }
+
+.debug-source {
+  flex-shrink: 0;
+  min-width: 18px;
+  color: var(--color-text-tertiary);
+  font-weight: 600;
+  font-size: 10px;
+}
+
+.debug-tag {
+  color: var(--color-text-secondary);
+  flex-shrink: 0;
+}
+
+.debug-message {
+  color: var(--color-text);
+  white-space: normal;
+  word-break: break-all;
+}
+
+.debug-direction {
+  color: var(--color-accent);
+  flex-shrink: 0;
+  min-width: 90px;
+}
+
+.debug-msg-type {
+  color: var(--color-text);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.debug-duration {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.debug-duration-fast { color: var(--color-success); }
+.debug-duration-medium { color: var(--graft-sap-500); }
+.debug-duration-slow { color: var(--color-danger); }
+
+.debug-ok {
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+.debug-err {
+  color: var(--color-danger);
+  word-break: break-all;
+}
+
+/* Secondary data line (dataSummary / responseSummary) */
+.debug-data-line {
+  padding-left: 86px;
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  font-style: normal;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.debug-response-line {
+  color: var(--color-text-secondary);
+}
+
+/* Expanded row */
+.debug-row-expanded {
+  background: var(--color-bg-secondary);
+}
+
+.debug-row-expanded .debug-data-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding-top: 2px;
+  padding-bottom: 2px;
 }

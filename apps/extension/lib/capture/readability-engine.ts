@@ -20,8 +20,8 @@ export function capturePage(ctx: CaptureContext, doc: Document): CaptureResult {
       contentType: 'text',
       title: article.title || ctx.title,
       source,
-      content: article.content, // cleaned article HTML
-      cleanText: article.textContent, // plain text
+      content: article.content ?? '', // cleaned article HTML
+      cleanText: article.textContent ?? '', // plain text
     };
   }
 

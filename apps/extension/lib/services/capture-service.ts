@@ -1,6 +1,6 @@
 import type { TreeId, NodeId, SnipData, SnipFile } from '@kt/core';
 import type { CaptureResult } from '../capture/types';
-import type { Message, MessageType, CaptureReadyData } from '../messages';
+import type { Message, CaptureReadyData } from '../messages';
 import { getStore } from '../storage';
 import { createSnip } from './tree-service';
 import { createCrossLink } from './crosslink-service';

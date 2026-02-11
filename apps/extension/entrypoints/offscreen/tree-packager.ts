@@ -63,7 +63,7 @@ export class TreePackager {
         const ext = mimeToExt(blob.mimeType);
         const filename = `${snipFile.role}${ext}`;
         const path = `${tree.id}/snippets/${nodeId}/${filename}`;
-        files.push(new File([blob.data], path, { type: blob.mimeType }));
+        files.push(new File([blob.data as BlobPart], path, { type: blob.mimeType }));
         totalSize += blob.data.byteLength;
       }
     }
@@ -76,7 +76,12 @@ export class TreePackager {
    * Layout: just `forest.json`.
    */
   packageForest(forest: Forest): { files: File[]; pieceLength: number } {
-    const forestJson = JSON.stringify(forest, null, 0);
+    // Safety filter: never serialize non-public trees, even if caller passes them
+    const safeForest: Forest = {
+      ...forest,
+      trees: forest.trees.filter((t) => t.visibility === 'public'),
+    };
+    const forestJson = JSON.stringify(safeForest, null, 0);
     const forestJsonBytes = new TextEncoder().encode(forestJson);
     const files = [new File([forestJsonBytes], 'forest.json', { type: 'application/json' })];
     return { files, pieceLength: selectPieceLength(forestJsonBytes.byteLength) };

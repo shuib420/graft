@@ -13,8 +13,8 @@ export interface IdentityRow {
 }
 
 export interface ForestRow {
-  id: 'current'; // singleton
-  data: string; // JSON-serialized Forest
+  id: string; // 'public' or 'private'
+  data: string; // JSON-serialized Forest (public) or JSON { ciphertext, nonce } (private)
 }
 
 export interface TreeRow {

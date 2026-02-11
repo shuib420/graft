@@ -40,6 +40,11 @@ import { getStore } from '../lib/storage';
 import { defineBackground } from 'wxt/utils/define-background';
 import type { Message, MessageResponse, MessageType } from '../lib/messages';
 import { bytesToHex, computeTarget, hexToBytes } from '@kt/core';
+import { installLogInterceptor, getAndDrainLogs, clearLogs } from '../lib/debug/log-interceptor';
+import { trackSender, trackIncoming, getAndDrainMessages, clearMessages } from '../lib/debug/message-tracker';
+import type { DebugCollectResponse } from '../lib/debug/types';
+
+installLogInterceptor('background');
 
 // --- Offscreen document management ---
 
@@ -85,18 +90,32 @@ async function ensureOffscreen(): Promise<void> {
   }
 }
 
-async function sendToOffscreen(msg: { type: string; data?: any }): Promise<any> {
+async function _sendToOffscreen(msg: { type: string; data?: any }): Promise<any> {
   await ensureOffscreen();
 
   // Retry loop: offscreen document may be created but JS not loaded yet.
-  // chrome.runtime.sendMessage rejects with "Receiving end does not exist"
-  // when no listener is registered — retry after a delay.
+  // Two failure modes:
+  //   1. "Receiving end does not exist" — no listener registered yet
+  //   2. Response is undefined/missing `ok` — another listener (e.g. sidepanel)
+  //      consumed the broadcast before offscreen's listener was ready
   const MAX_RETRIES = 4;
   const RETRY_DELAY = 750;
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
-      return await chrome.runtime.sendMessage({ ...msg, _target: 'offscreen' });
+      const response = await chrome.runtime.sendMessage({ ...msg, _target: 'offscreen' });
+      // Validate response came from offscreen (has `ok` property)
+      if (response && typeof response === 'object' && 'ok' in response) {
+        return response;
+      }
+      // Got undefined or invalid response — offscreen JS not loaded yet,
+      // another extension context (sidepanel) handled the broadcast instead
+      if (attempt < MAX_RETRIES - 1) {
+        console.log(`[background] Offscreen not ready (invalid response), retry ${attempt + 1}/${MAX_RETRIES} in ${RETRY_DELAY}ms`);
+        await new Promise((r) => setTimeout(r, RETRY_DELAY));
+        continue;
+      }
+      return response;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('Receiving end does not exist') && attempt < MAX_RETRIES - 1) {
@@ -109,6 +128,8 @@ async function sendToOffscreen(msg: { type: string; data?: any }): Promise<any> 
   }
 }
 
+const sendToOffscreen = trackSender(_sendToOffscreen, 'bg \u2192 offscreen');
+
 function serializeIdentity(): { signingPublicKey: string; signingSecretKey: string } | null {
   if (!isUnlocked()) return null;
   const identity = getCurrentIdentity();
@@ -120,8 +141,15 @@ function serializeIdentity(): { signingPublicKey: string; signingSecretKey: stri
 
 // --- Broadcast notifications to UI components ---
 
-function notifyUI(type: string, data?: Record<string, unknown>): void {
+function _notifyUI(type: string, data?: Record<string, unknown>): void {
   browser.runtime.sendMessage({ type, data }).catch(() => {});
+}
+
+function notifyUI(type: string, data?: Record<string, unknown>): void {
+  if (!type.startsWith('DEBUG_')) {
+    trackIncoming('bg \u2192 sp', type, data);
+  }
+  _notifyUI(type, data);
 }
 
 // --- Subscribe to followed users for push notifications ---
@@ -280,6 +308,48 @@ async function handleMessage(
   message: Message,
 ): Promise<MessageResponse<MessageType>> {
   const { type, data } = message;
+
+  // Track incoming messages for debug panel
+  trackIncoming('sp \u2192 bg', type, data);
+
+  // Handle debug messages before identity check (debug should always work)
+  if (type === 'DEBUG_GET_LOGS') {
+    const bgLogs = getAndDrainLogs();
+    const bgMessages = getAndDrainMessages();
+    // Collect from offscreen too
+    let osLogs: DebugCollectResponse = { logs: [], messages: [] };
+    try {
+      const result = await _sendToOffscreen({ type: 'DEBUG_COLLECT_OFFSCREEN_LOGS', data: {} });
+      if (result?.ok) {
+        osLogs = { logs: result.logs ?? [], messages: result.messages ?? [] };
+      }
+    } catch {
+      // Offscreen may not be running — that's fine
+    }
+    return {
+      ok: true,
+      data: {
+        logs: [...bgLogs, ...osLogs.logs],
+        messages: [...bgMessages, ...osLogs.messages],
+      },
+    } as any;
+  }
+
+  if (type === 'DEBUG_CLEAR_LOGS') {
+    clearLogs();
+    clearMessages();
+    try {
+      await _sendToOffscreen({ type: 'DEBUG_CLEAR_LOGS', data: {} });
+    } catch {
+      // Offscreen may not be running
+    }
+    return { ok: true } as any;
+  }
+
+  if (type === 'DEBUG_COLLECT_OFFSCREEN_LOGS') {
+    // This message is for offscreen, not for us — skip
+    return { ok: true } as any;
+  }
 
   // Auto-re-unlock identity if service worker was restarted
   if (!isUnlocked()) {
@@ -492,9 +562,12 @@ async function handleMessage(
         const d = data as Message<'P2P_CONNECT'>['data'];
         const result = await sendToOffscreen({ type: 'P2P_CONNECT', data: d });
         if (!result) return { ok: false, error: 'No response from offscreen' };
-        // After connecting, subscribe to all followed users for push updates
+        // After connecting, subscribe to follows and publish existing public trees
         if (result.ok) {
           subscribeToFollows();
+          reseedPublicTrees().catch((err) => {
+            console.warn('[background] Failed to publish trees after connect:', err);
+          });
         }
         return { ok: result.ok, error: result.error };
       }
@@ -723,6 +796,11 @@ function startHeartbeat(): void {
         console.warn('[background] Offscreen ping failed, recreating...');
         await ensureOffscreen();
         await reseedPublicTrees();
+      } else if (!result.connected) {
+        // Offscreen is alive but P2P is disconnected (e.g. offscreen was
+        // killed and recreated by Chrome — resolver and torrents are gone)
+        console.warn('[background] Offscreen alive but P2P disconnected, re-seeding...');
+        await reseedPublicTrees();
       }
     } catch {
       // Offscreen may have been killed — try to recreate
@@ -778,13 +856,9 @@ export default defineBackground(() => {
           break;
 
         case 'dht-republish': {
-          const identityData = serializeIdentity();
-          if (identityData) {
-            await sendToOffscreen({
-              type: 'P2P_REPUBLISH_ALL',
-              data: { identity: identityData },
-            });
-          }
+          // Full reseed — not just republishAll, because active torrents
+          // may have been lost if the offscreen was killed and recreated.
+          await reseedPublicTrees();
           break;
         }
 

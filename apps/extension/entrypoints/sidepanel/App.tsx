@@ -11,6 +11,10 @@ import { FollowSection } from './components/FollowSection';
 import { FollowDialog } from './components/FollowDialog';
 import { SeedStatus } from './components/SeedStatus';
 import { CachedTreeView } from './components/CachedTreeView';
+import { DebugPanel } from './components/DebugPanel';
+import { installLogInterceptor } from '../../lib/debug/log-interceptor';
+
+installLogInterceptor('sidepanel');
 
 type Gate = 'loading' | 'setup' | 'unlock' | 'ready';
 
@@ -25,6 +29,7 @@ export function App() {
   const [captureData, setCaptureData] = useState<CaptureReadyData | null>(null);
   const [showFollowDialog, setShowFollowDialog] = useState(false);
   const [myAddress, setMyAddress] = useState<string | null>(null);
+  const [showDebug, setShowDebug] = useState(false);
 
   function checkIdentity() {
     sendMessage('IDENTITY_STATUS', {}).then((status) => {
@@ -105,6 +110,20 @@ export function App() {
     />
   ) : null;
 
+  // Debug panel overlay
+  const debugOverlay = (
+    <>
+      <button
+        class={`debug-toggle${showDebug ? ' active' : ''}`}
+        onClick={() => setShowDebug((v) => !v)}
+        title="Toggle debug panel"
+      >
+        {'\uD83D\uDC1B'}
+      </button>
+      {showDebug && <DebugPanel onClose={() => setShowDebug(false)} />}
+    </>
+  );
+
   if (view.type === 'cached-tree') {
     return (
       <div style="height: 100%; display: flex; flex-direction: column;">
@@ -115,6 +134,7 @@ export function App() {
         />
         {saveDialog}
         {followDialog}
+        {debugOverlay}
       </div>
     );
   }
@@ -132,6 +152,7 @@ export function App() {
         />
         {saveDialog}
         {followDialog}
+        {debugOverlay}
       </div>
     );
   }
@@ -154,6 +175,7 @@ export function App() {
       <SeedStatus address={myAddress} />
       {saveDialog}
       {followDialog}
+      {debugOverlay}
     </div>
   );
 }
