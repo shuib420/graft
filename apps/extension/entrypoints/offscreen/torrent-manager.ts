@@ -40,8 +40,10 @@ export class TorrentManager {
   private client: InstanceType<typeof WebTorrent>;
   private resolver: IResolver;
   private packager = new TreePackager();
-  // Map of treeId (or '__forest__') → active torrent
+  // Our own published torrents: treeId (or '__forest__') → torrent
   private activeTorrents = new Map<string, any>();
+  // Downloaded torrents we keep seeding: "ownerHex:treeId" (or "ownerHex:__forest__") → torrent
+  private downloadedTorrents = new Map<string, any>();
 
   constructor(resolver: IResolver) {
     this.resolver = resolver;
@@ -222,7 +224,7 @@ export class TorrentManager {
       (t: any) => t.infoHash === infoHash,
     );
 
-    // Download torrent
+    // Download torrent (WebTorrent deduplicates internally if already active)
     const torrent = await new Promise<any>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Torrent download timed out')), 60_000);
       this.client.add(infoHash, { announce: TRACKERS } as any, (t: any) => {
@@ -299,9 +301,16 @@ export class TorrentManager {
       }
     }
 
-    // Clean up torrent after extracting all data
+    // Keep torrent alive for re-seeding to other peers (the whole point of BitTorrent).
+    // If we already had an older version of this torrent, destroy it first.
     if (!isOwnTorrent) {
-      torrent.destroy();
+      const downloadKey = `${ownerPubKeyHex}:${treeId}`;
+      const oldDownload = this.downloadedTorrents.get(downloadKey);
+      if (oldDownload && oldDownload.infoHash !== infoHash) {
+        oldDownload.destroy();
+      }
+      this.downloadedTorrents.set(downloadKey, torrent);
+      console.log(`[torrent-manager] resolveTree: keeping torrent alive for re-seeding (key=${downloadKey})`);
     }
 
     return { tree, infoHash, seq };
@@ -365,8 +374,16 @@ export class TorrentManager {
 
     const forest: Forest = JSON.parse(forestData);
     console.log(`[torrent-manager] resolveForest: parsed forest with ${forest.trees.length} trees`);
+
+    // Keep forest torrent alive for re-seeding
     if (!isOwnTorrent) {
-      torrent.destroy();
+      const downloadKey = `${ownerPubKeyHex}:__forest__`;
+      const oldDownload = this.downloadedTorrents.get(downloadKey);
+      if (oldDownload && oldDownload.infoHash !== infoHash) {
+        oldDownload.destroy();
+      }
+      this.downloadedTorrents.set(downloadKey, torrent);
+      console.log(`[torrent-manager] resolveForest: keeping torrent alive for re-seeding`);
     }
 
     return { forest, seq: entry.seq };
@@ -411,7 +428,7 @@ export class TorrentManager {
   }
 
   /**
-   * Get seeding status for all active torrents.
+   * Get seeding status for all torrents (own + downloaded from follows).
    */
   getStatus(): SeedingInfo[] {
     const result: SeedingInfo[] = [];
@@ -423,18 +440,40 @@ export class TorrentManager {
         numPeers: torrent.numPeers ?? 0,
       });
     }
+    for (const [key, torrent] of this.downloadedTorrents) {
+      result.push({
+        treeId: key, // "ownerHex:treeId"
+        infoHash: torrent.infoHash,
+        uploaded: torrent.uploaded ?? 0,
+        numPeers: torrent.numPeers ?? 0,
+      });
+    }
     return result;
   }
 
   /**
-   * Stop seeding a specific tree.
+   * Stop seeding a specific own tree.
    */
   stopSeeding(treeId: string): void {
     const torrent = this.activeTorrents.get(treeId);
     if (torrent) {
       torrent.destroy();
       this.activeTorrents.delete(treeId);
-      console.log(`[torrent-manager] Stopped seeding ${treeId}`);
+      console.log(`[torrent-manager] Stopped seeding own tree ${treeId}`);
+    }
+  }
+
+  /**
+   * Stop seeding all downloaded torrents for a specific owner (on unfollow).
+   */
+  stopSeedingForOwner(ownerAddress: string): void {
+    const prefix = ownerAddress + ':';
+    for (const [key, torrent] of this.downloadedTorrents) {
+      if (key.startsWith(prefix)) {
+        torrent.destroy();
+        this.downloadedTorrents.delete(key);
+        console.log(`[torrent-manager] Stopped seeding downloaded ${key}`);
+      }
     }
   }
 
@@ -446,6 +485,10 @@ export class TorrentManager {
       torrent.destroy();
     }
     this.activeTorrents.clear();
+    for (const [, torrent] of this.downloadedTorrents) {
+      torrent.destroy();
+    }
+    this.downloadedTorrents.clear();
     this.client.destroy();
     console.log('[torrent-manager] Destroyed');
   }

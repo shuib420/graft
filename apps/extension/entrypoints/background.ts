@@ -662,6 +662,8 @@ async function handleMessage(
       case 'FOLLOW_REMOVE': {
         const d = data as Message<'FOLLOW_REMOVE'>['data'];
         await removeFollow(d.address);
+        // Stop re-seeding this user's torrents
+        sendToOffscreen({ type: 'P2P_STOP_SEEDING_OWNER', data: { ownerAddress: d.address } }).catch(() => {});
         notifyUI('FOLLOW_CHANGED');
         return { ok: true };
       }

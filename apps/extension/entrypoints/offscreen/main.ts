@@ -203,6 +203,12 @@ async function handleMessage(message: { type: string; data?: any }): Promise<any
       return { ok: true };
     }
 
+    case 'P2P_STOP_SEEDING_OWNER': {
+      const { ownerAddress } = message.data;
+      torrentManager?.stopSeedingForOwner(ownerAddress);
+      return { ok: true };
+    }
+
     case 'P2P_DESTROY': {
       torrentManager?.destroy();
       torrentManager = null;
