@@ -1,8 +1,21 @@
-import { h } from 'preact';
 import { useState, useEffect, useRef, useCallback } from 'preact/hooks';
 import type { TreeId, TreeMeta, NodeId, Node, SearchResult } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
+import type { SeedingInfo } from '../../../lib/messages';
 import { CreateTreeDialog } from './CreateTreeDialog';
+
+const TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.webtorrent.dev',
+];
+
+function buildMagnetURI(infoHash: string): string {
+  const params = [`xt=urn:btih:${infoHash}`];
+  for (const tr of TRACKERS) {
+    params.push(`tr=${encodeURIComponent(tr)}`);
+  }
+  return `magnet:?${params.join('&')}`;
+}
 
 // --- Helpers ---
 
@@ -57,6 +70,9 @@ export function TreeList({ onSelectNode }: TreeListProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [seedingMap, setSeedingMap] = useState<Map<string, SeedingInfo>>(new Map());
+  const [copiedMagnet, setCopiedMagnet] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState<string | null>(null);
 
   // Expanded state: set of "treeId" for expanded trees, "treeId:nodeId" for expanded branches
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -74,19 +90,79 @@ export function TreeList({ onSelectNode }: TreeListProps) {
 
   useEffect(() => {
     loadTrees();
+    pollSeeding();
+    const interval = setInterval(pollSeeding, 10_000);
+    return () => clearInterval(interval);
   }, []);
+
+  async function pollSeeding() {
+    try {
+      const result = await sendMessage('P2P_SEED_STATUS', {});
+      const map = new Map<string, SeedingInfo>();
+      for (const s of result.seeds) {
+        map.set(s.treeId, s);
+      }
+      setSeedingMap(map);
+    } catch {
+      // Offscreen may not be ready yet
+    }
+  }
+
+  async function copyMagnet(treeId: TreeId) {
+    const seed = seedingMap.get(treeId);
+    if (!seed) return;
+    const magnet = buildMagnetURI(seed.infoHash);
+    try {
+      await navigator.clipboard.writeText(magnet);
+      setCopiedMagnet(treeId);
+      setTimeout(() => setCopiedMagnet(null), 2000);
+    } catch {
+      // Fallback: show in console
+      console.log('[TreeList] Magnet URI:', magnet);
+    }
+  }
+
+  async function publishTreeNow(treeId: TreeId) {
+    setPublishing(treeId);
+    try {
+      const result = await sendMessage('P2P_PUBLISH_NOW', { treeId });
+      console.log(`[TreeList] Published: infoHash=${result.infoHash} seq=${result.seq}`);
+      await pollSeeding();
+    } catch (err) {
+      console.error('[TreeList] Publish failed:', err);
+    } finally {
+      setPublishing(null);
+    }
+  }
 
   // Listen for TREE_CHANGED notifications from background (after captures)
   useEffect(() => {
     function onMessage(message: { type: string; data?: { treeId?: TreeId } }) {
       if (message.type === 'TREE_CHANGED' && message.data?.treeId) {
-        // Invalidate cached nodes for this tree so it reloads fresh
+        const changedTreeId = message.data.treeId;
+        // Invalidate cached nodes for this tree
         setNodesCache((prev) => {
           const next = new Map(prev);
-          next.delete(message.data!.treeId!);
+          next.delete(changedTreeId);
           return next;
         });
         loadTrees();
+        // If this tree is currently expanded, reload its nodes
+        if (expanded.has(changedTreeId)) {
+          sendMessage('NODES_BY_TREE', { treeId: changedTreeId })
+            .then((nodes) => {
+              const nodeMap = new Map<NodeId, Node>();
+              for (const node of nodes) {
+                nodeMap.set(node.id, node);
+              }
+              setNodesCache((prev) => {
+                const next = new Map(prev);
+                next.set(changedTreeId, { nodes, nodeMap });
+                return next;
+              });
+            })
+            .catch((err) => console.error('Failed to reload tree nodes:', err));
+        }
       }
     }
 
@@ -94,7 +170,7 @@ export function TreeList({ onSelectNode }: TreeListProps) {
     return () => {
       browser.runtime.onMessage.removeListener(onMessage);
     };
-  }, []);
+  }, [expanded]);
 
   async function loadTrees() {
     try {
@@ -348,12 +424,43 @@ export function TreeList({ onSelectNode }: TreeListProps) {
               e.stopPropagation();
               const newVis = tree.visibility === 'public' ? 'private' : 'public';
               sendMessage('TREE_SET_VISIBILITY', { treeId: tree.id, visibility: newVis })
-                .then(() => loadTrees())
+                .then(() => {
+                  loadTrees();
+                  pollSeeding();
+                })
                 .catch((err) => console.error('Failed to set visibility:', err));
             }}
           >
             {tree.visibility === 'public' ? '\u{1F310}' : '\u{1F512}'}
           </button>
+          {tree.visibility === 'public' && (
+            seedingMap.has(tree.id) ? (
+              <button
+                class="btn btn-icon magnet-copy"
+                title={copiedMagnet === tree.id
+                  ? 'Copied!'
+                  : `Copy magnet URI (${seedingMap.get(tree.id)!.numPeers} peers)`}
+                onClick={(e: Event) => {
+                  e.stopPropagation();
+                  copyMagnet(tree.id);
+                }}
+              >
+                {copiedMagnet === tree.id ? '\u2713' : '\u{1F9F2}'}
+              </button>
+            ) : (
+              <button
+                class="btn btn-icon magnet-copy"
+                title="Publish now"
+                disabled={publishing === tree.id}
+                onClick={(e: Event) => {
+                  e.stopPropagation();
+                  publishTreeNow(tree.id);
+                }}
+              >
+                {publishing === tree.id ? '\u23F3' : '\u{1F4E4}'}
+              </button>
+            )
+          )}
           <span class="tree-item-badge">
             {tree.snipCount}
           </span>
@@ -489,15 +596,46 @@ export function TreeList({ onSelectNode }: TreeListProps) {
         </div>
       ) : (
         <div class="panel-content">
-          <div class="tree-section">MY TREES</div>
-          <ul
-            class="tree-view"
-            role="tree"
-            ref={treeViewRef}
-            onKeyDown={handleTreeViewKeyDown}
-          >
-            {trees.map((tree) => renderTreeItem(tree))}
-          </ul>
+          {(() => {
+            const publicTrees = trees.filter((t) => t.visibility === 'public');
+            const privateTrees = trees.filter((t) => t.visibility !== 'public');
+            return (
+              <>
+                {publicTrees.length > 0 && (
+                  <>
+                    <div class="tree-section flex-row" style="justify-content: space-between;">
+                      <span>{'\u{1F310}'} PUBLIC TREES</span>
+                      <span class="tree-section-hint">shared via DHT</span>
+                    </div>
+                    <ul
+                      class="tree-view"
+                      role="tree"
+                      ref={treeViewRef}
+                      onKeyDown={handleTreeViewKeyDown}
+                    >
+                      {publicTrees.map((tree) => renderTreeItem(tree))}
+                    </ul>
+                  </>
+                )}
+                {privateTrees.length > 0 && (
+                  <>
+                    <div class="tree-section flex-row" style="justify-content: space-between;">
+                      <span>{'\u{1F512}'} PRIVATE TREES</span>
+                      <span class="tree-section-hint">encrypted locally</span>
+                    </div>
+                    <ul
+                      class="tree-view"
+                      role="tree"
+                      {...(publicTrees.length === 0 ? { ref: treeViewRef } : {})}
+                      onKeyDown={handleTreeViewKeyDown}
+                    >
+                      {privateTrees.map((tree) => renderTreeItem(tree))}
+                    </ul>
+                  </>
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
     </div>
