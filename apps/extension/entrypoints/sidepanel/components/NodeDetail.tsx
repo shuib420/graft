@@ -1,5 +1,5 @@
-import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
+import DOMPurify from 'dompurify';
 import type { TreeId, NodeId, Node, SnipFile, CrossLink, TextRange } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
 import { GraftDialog } from './GraftDialog';
@@ -70,6 +70,10 @@ interface NodeDetailProps {
   onNavigateToNode?: (treeId: TreeId, nodeId: NodeId) => void;
 }
 
+function escapeAttr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 // Highlight text ranges from crosslinks in HTML content
 function applyTextHighlights(html: string, links: LinkedSnip[]): string {
   const rangedLinks = links.filter((l) => l.textRange?.text);
@@ -83,7 +87,7 @@ function applyTextHighlights(html: string, links: LinkedSnip[]): string {
     // Only replace the first occurrence to avoid over-marking
     result = result.replace(
       new RegExp(`(?<!<[^>]*)${escaped}`, ''),
-      `<mark data-crosslink-id="${link.id}" title="Linked to: ${link.linkedTitle || 'another snip'}">${text}</mark>`,
+      `<mark data-crosslink-id="${link.id}" title="Linked to: ${escapeAttr(link.linkedTitle || 'another snip')}">${text}</mark>`,
     );
   }
   return result;
@@ -368,8 +372,21 @@ export function NodeDetail({ treeId, nodeId, onBack, onNavigateToNode }: NodeDet
   const capturedAt = node.snip?.source.capturedAt ?? node.created;
   const contentType = node.snip?.contentType;
 
-  // Apply crosslink text highlights to content HTML
-  const displayHtml = contentHtml ? applyTextHighlights(contentHtml, linkedSnips) : null;
+  // Sanitize and apply crosslink text highlights to content HTML
+  const displayHtml = contentHtml
+    ? applyTextHighlights(
+        DOMPurify.sanitize(contentHtml, {
+          ALLOWED_TAGS: ['p', 'br', 'b', 'i', 'em', 'strong', 'a', 'ul', 'ol', 'li',
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'code', 'pre',
+            'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'span', 'div',
+            'mark', 'sup', 'sub', 'dl', 'dt', 'dd', 'figure', 'figcaption', 'hr'],
+          ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'id', 'target',
+            'rel', 'colspan', 'rowspan', 'width', 'height'],
+          ALLOW_DATA_ATTR: false,
+        }),
+        linkedSnips,
+      )
+    : null;
 
   return (
     <div class="panel">
