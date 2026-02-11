@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
-import type { Address, TreeId, NodeId, Node, Tree, CachedTree } from '@kt/core';
+import type { Address, TreeId, NodeId, Node, Tree, CachedTree, SnipFile } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
+import DOMPurify from 'dompurify';
 
 interface CachedTreeViewProps {
   ownerAddress: Address;
@@ -18,6 +19,25 @@ function getNodeIcon(node: Node): string {
   return '\u{1F4C4}';
 }
 
+function decodeBase64(base64: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+const SANITIZE_CONFIG = {
+  ALLOWED_TAGS: ['p', 'br', 'b', 'i', 'em', 'strong', 'a', 'ul', 'ol', 'li',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'code', 'pre',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'span', 'div',
+    'mark', 'sup', 'sub', 'dl', 'dt', 'dd', 'figure', 'figcaption', 'hr'],
+  ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'id', 'target',
+    'rel', 'colspan', 'rowspan', 'width', 'height'],
+  ALLOW_DATA_ATTR: false,
+};
+
 function countSnips(nodes: Record<NodeId, Node>): number {
   let count = 0;
   for (const node of Object.values(nodes)) {
@@ -33,6 +53,8 @@ export function CachedTreeView({ ownerAddress, treeId, onBack }: CachedTreeViewP
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<NodeId>>(new Set());
   const [selectedNode, setSelectedNode] = useState<NodeId | null>(null);
+  const [contentHtml, setContentHtml] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -58,6 +80,39 @@ export function CachedTreeView({ ownerAddress, treeId, onBack }: CachedTreeViewP
         setLoading(false);
       });
   }, [ownerAddress, treeId]);
+
+  // Load blob content when a snip is selected
+  useEffect(() => {
+    setContentHtml(null);
+    setImageUrl(null);
+    if (!selectedNode || !tree) return;
+    const node = tree.nodes[selectedNode];
+    if (!node || node.type !== 'snip' || !node.snip?.files) return;
+    loadSnipContent(node.snip.files, node.snip.contentType);
+  }, [selectedNode, tree]);
+
+  async function loadSnipContent(files: SnipFile[], contentType: string) {
+    try {
+      const primaryFile = files.find((f) => f.role === 'primary');
+      if (primaryFile) {
+        const blob = await sendMessage('BLOB_GET', { hash: primaryFile.sha256 });
+        if (blob) {
+          setContentHtml(decodeBase64(blob.base64));
+        }
+      }
+      if (contentType === 'image') {
+        const mediaFile = files.find((f) => f.role === 'media');
+        if (mediaFile) {
+          const blob = await sendMessage('BLOB_GET', { hash: mediaFile.sha256 });
+          if (blob) {
+            setImageUrl(decodeBase64(blob.base64));
+          }
+        }
+      }
+    } catch (err) {
+      console.error('[CachedTreeView] Failed to load snip content:', err);
+    }
+  }
 
   function toggleExpanded(nodeId: NodeId) {
     setExpanded((prev) => {
@@ -219,10 +274,33 @@ export function CachedTreeView({ ownerAddress, treeId, onBack }: CachedTreeViewP
                 </div>
               )}
               {selected.note && (
-                <div class="snip-content">
+                <div class="snip-content" style="margin-bottom: var(--space-2);">
                   <p>{selected.note}</p>
                 </div>
               )}
+
+              {/* Actual snip content from blob store */}
+              {selected.snip?.contentType === 'image' && imageUrl ? (
+                <div class="snip-image-wrap">
+                  <img
+                    class="snip-image"
+                    src={imageUrl}
+                    alt={selected.title}
+                    loading="lazy"
+                  />
+                </div>
+              ) : contentHtml ? (
+                <div
+                  class="snip-content"
+                  dangerouslySetInnerHTML={{
+                    __html: DOMPurify.sanitize(contentHtml, SANITIZE_CONFIG),
+                  }}
+                />
+              ) : selected.snip?.files?.length ? (
+                <div class="empty-state">
+                  <span class="empty-state-text">Loading content...</span>
+                </div>
+              ) : null}
             </div>
           </>
         )}
