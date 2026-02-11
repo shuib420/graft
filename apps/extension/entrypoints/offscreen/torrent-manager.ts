@@ -32,6 +32,7 @@ export interface ResolveResult {
 }
 
 type BlobGetter = (hash: string) => Promise<{ data: Uint8Array; mimeType: string } | null>;
+type BlobSaver = (data: Uint8Array, mimeType: string) => Promise<string>;
 type SeqGetter = (key: string) => Promise<number>;
 type SeqIncrementer = (key: string) => Promise<number>;
 
@@ -179,6 +180,7 @@ export class TorrentManager {
     ownerPubKeyHex: string,
     treeId: string,
     knownInfoHash?: string,
+    blobSaver?: BlobSaver,
   ): Promise<ResolveResult | null> {
     console.log(`[torrent-manager] resolveTree: owner=${ownerPubKeyHex.slice(0, 16)}... treeId=${treeId} knownInfoHash=${knownInfoHash ?? 'none'}`);
 
@@ -253,7 +255,51 @@ export class TorrentManager {
     const tree: Tree = JSON.parse(treeData);
     console.log(`[torrent-manager] resolveTree: parsed tree "${tree.meta?.name ?? treeId}" with ${Object.keys(tree.nodes).length} nodes`);
 
-    // Clean up torrent after reading
+    // Extract and save blob files (images, HTML, etc.) from the torrent
+    if (blobSaver) {
+      const blobFiles = torrent.files.filter(
+        (f: any) => f !== treeFile,
+      );
+      if (blobFiles.length > 0) {
+        // Build MIME type lookup from tree's snip file entries
+        // Path pattern: <treeId>/snippets/<nodeId>/<role><ext>
+        const mimeByPrefix = new Map<string, string>();
+        for (const [nodeId, node] of Object.entries(tree.nodes)) {
+          if (node.type !== 'snip' || !node.snip) continue;
+          for (const sf of node.snip.files) {
+            mimeByPrefix.set(`snippets/${nodeId}/${sf.role}`, sf.mimeType);
+          }
+        }
+
+        console.log(`[torrent-manager] resolveTree: extracting ${blobFiles.length} blob files...`);
+        for (const file of blobFiles) {
+          try {
+            const data = await new Promise<Buffer>((resolve, reject) => {
+              const chunks: Buffer[] = [];
+              const stream = file.createReadStream();
+              stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+              stream.on('end', () => resolve(Buffer.concat(chunks)));
+              stream.on('error', reject);
+            });
+            // Match torrent file path to snip entry for MIME type
+            const treePrefix = tree.id + '/';
+            const relativePath = file.path.startsWith(treePrefix)
+              ? file.path.slice(treePrefix.length)
+              : file.path;
+            const lastDot = relativePath.lastIndexOf('.');
+            const prefix = lastDot >= 0 ? relativePath.slice(0, lastDot) : relativePath;
+            const mimeType = mimeByPrefix.get(prefix) || 'application/octet-stream';
+
+            const hash = await blobSaver(new Uint8Array(data), mimeType);
+            console.log(`[torrent-manager] resolveTree: saved blob ${file.path} (${data.byteLength} bytes, hash=${hash.slice(0, 12)}...)`);
+          } catch (err) {
+            console.warn(`[torrent-manager] resolveTree: failed to extract blob ${file.path}:`, err);
+          }
+        }
+      }
+    }
+
+    // Clean up torrent after extracting all data
     if (!isOwnTorrent) {
       torrent.destroy();
     }

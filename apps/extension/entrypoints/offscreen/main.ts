@@ -31,6 +31,12 @@ async function blobGetter(hash: string): Promise<{ data: Uint8Array; mimeType: s
   return store.blobs.get(hash);
 }
 
+// Blob saver — stores downloaded blobs from resolved torrents into shared IndexedDB
+async function blobSaver(data: Uint8Array, mimeType: string): Promise<string> {
+  const store = getStore();
+  return store.blobs.put(data, mimeType);
+}
+
 // Listen for commands from service worker.
 // IMPORTANT: Only handle messages with _target === 'offscreen'.
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -159,7 +165,7 @@ async function handleMessage(message: { type: string; data?: any }): Promise<any
         return { ok: false, error: 'Not connected to relay' };
       }
       const { ownerAddress, treeId, infoHash } = message.data;
-      const result = await torrentManager.resolveTree(ownerAddress, treeId, infoHash);
+      const result = await torrentManager.resolveTree(ownerAddress, treeId, infoHash, blobSaver);
       return { ok: true, data: result };
     }
 

@@ -28,9 +28,6 @@ import {
   getCrossLinksForNode,
 } from '../lib/services/crosslink-service';
 import {
-  processPublishQueue,
-} from '../lib/services/publish-service';
-import {
   addFollow,
   removeFollow,
   listFollows,
@@ -246,14 +243,6 @@ async function publishNow(treeId: string): Promise<void> {
       // Re-sync forest with updated infohash before publishing it
       const { syncForests } = await import('../lib/services/tree-service');
       await syncForests();
-    }
-
-    // Mark queue item as clean so alarm-based processPublishQueue doesn't re-publish
-    const queueItem = await store.publishQueue.get(treeId);
-    if (queueItem) {
-      queueItem.status = 'clean';
-      queueItem.lastPublished = Date.now();
-      await store.publishQueue.update(queueItem);
     }
 
     const forestResult = await sendToOffscreen({
@@ -834,7 +823,6 @@ export default defineBackground(() => {
     });
 
     // Register Phase 2 alarms
-    chrome.alarms.create('publish-queue', { periodInMinutes: 1 });
     chrome.alarms.create('check-follows', { periodInMinutes: 2 });
     chrome.alarms.create('dht-republish', { periodInMinutes: 30 });
     chrome.alarms.create('cache-cleanup', { periodInMinutes: 360 }); // 6 hours
@@ -846,10 +834,6 @@ export default defineBackground(() => {
   chrome.alarms.onAlarm.addListener(async (alarm) => {
     try {
       switch (alarm.name) {
-        case 'publish-queue':
-          await processPublishQueue(sendToOffscreen);
-          break;
-
         case 'check-follows':
           await checkFollowUpdates(sendToOffscreen);
           notifyUI('FOLLOW_CHANGED');

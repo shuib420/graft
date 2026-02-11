@@ -14,7 +14,6 @@ import type {
 } from '@kt/core';
 import { generateTreeId, generateNodeId, bytesToHex, deriveForestKey } from '@kt/core';
 import { getStore } from '../storage';
-import { markTreeDirty } from './publish-service';
 import { isUnlocked, getCurrentIdentity } from './identity-service';
 
 // ─── Tree Operations ─────────────────────────────────────────────
@@ -79,7 +78,6 @@ export async function renameTree(treeId: TreeId, name: string): Promise<void> {
   tree.meta.updated = Date.now();
   await store.trees.update(tree);
   await syncForests();
-  await markTreeDirty(treeId);
 }
 
 export async function deleteTree(treeId: TreeId): Promise<void> {
@@ -140,7 +138,7 @@ export async function createBranch(
   await store.trees.update(tree);
 
   await store.search.index(treeId, node);
-  await markTreeDirty(treeId);
+
 
   return node;
 }
@@ -193,7 +191,7 @@ export async function createSnip(
   // Index for search with combined content body, note, and page title
   const indexText = [searchText, note, snipData.source.pageTitle].filter(Boolean).join(' ');
   await store.search.index(treeId, node, indexText);
-  await markTreeDirty(treeId);
+
 
   return node;
 }
@@ -213,7 +211,7 @@ export async function renameNode(
   node.updated = Date.now();
   await store.nodes.update(treeId, node);
   await store.search.index(treeId, node);
-  await markTreeDirty(treeId);
+
 }
 
 export async function updateNodeNote(
@@ -231,7 +229,7 @@ export async function updateNodeNote(
   node.updated = Date.now();
   await store.nodes.update(treeId, node);
   await store.search.index(treeId, node, note);
-  await markTreeDirty(treeId);
+
 }
 
 export async function deleteNode(
@@ -291,7 +289,7 @@ export async function deleteNode(
     tree.meta.updated = Date.now();
     await store.trees.update(tree);
   }
-  await markTreeDirty(treeId);
+
 }
 
 export async function moveNode(
@@ -321,7 +319,7 @@ export async function moveNode(
     tree.meta.updated = Date.now();
     await store.trees.update(tree);
   }
-  await markTreeDirty(treeId);
+
 }
 
 export async function getNode(
