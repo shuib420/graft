@@ -7,7 +7,15 @@ import type {
   TreeVisibility,
   SnipData,
   SearchResult,
+  CrossLink,
+  TextRange,
 } from '@kt/core';
+import type { CaptureResult, CaptureContext } from '../lib/capture/types';
+
+export interface CaptureReadyData {
+  captureResult: CaptureResult;
+  snipData: SnipData;
+}
 
 // --- Message Types ---
 
@@ -31,9 +39,24 @@ export type MessageType =
   | 'CAPTURE_SELECTION'
   | 'CAPTURE_IMAGE'
   | 'CAPTURE_PAGE'
+  | 'CAPTURE_READY'
+  | 'SAVE_SNIP'
   | 'GET_CONTEXT'
   // Search
-  | 'SEARCH';
+  | 'SEARCH'
+  // Blobs
+  | 'BLOB_GET'
+  // Identity
+  | 'IDENTITY_STATUS'
+  | 'IDENTITY_SETUP'
+  | 'IDENTITY_UNLOCK'
+  // CrossLinks
+  | 'CROSSLINK_CREATE'
+  | 'CROSSLINK_DELETE'
+  | 'CROSSLINKS_FOR_NODE'
+  // Notifications
+  | 'TREE_CHANGED'
+  | 'SHOW_TOAST';
 
 // --- Request/Response Map ---
 
@@ -80,11 +103,65 @@ export interface MessageMap {
     req: { treeId: TreeId; nodeId: NodeId; note: string };
     res: void;
   };
+  IDENTITY_STATUS: {
+    req: Record<string, never>;
+    res: { isSetUp: boolean; isUnlocked: boolean };
+  };
+  IDENTITY_SETUP: {
+    req: { passphrase: string };
+    res: { mnemonic: string; address: string };
+  };
+  IDENTITY_UNLOCK: {
+    req: { passphrase: string };
+    res: { success: boolean };
+  };
+  CROSSLINK_CREATE: {
+    req: {
+      fromTreeId: TreeId;
+      fromNodeId: NodeId;
+      toTreeId: TreeId;
+      toNodeId: NodeId;
+      label?: string;
+      textRange?: TextRange;
+    };
+    res: CrossLink;
+  };
+  CROSSLINK_DELETE: { req: { treeId: TreeId; linkId: string }; res: void };
+  CROSSLINKS_FOR_NODE: {
+    req: { treeId: TreeId; nodeId: NodeId };
+    res: Array<
+      CrossLink & {
+        direction: 'outgoing' | 'incoming';
+        linkedTreeId: TreeId;
+        linkedNodeId: NodeId;
+      }
+    >;
+  };
   SEARCH: { req: { query: string; limit?: number }; res: SearchResult[] };
-  CAPTURE_SELECTION: { req: Record<string, never>; res: unknown };
-  CAPTURE_IMAGE: { req: { src: string; alt?: string }; res: unknown };
-  CAPTURE_PAGE: { req: Record<string, never>; res: unknown };
-  GET_CONTEXT: { req: Record<string, never>; res: unknown };
+  BLOB_GET: {
+    req: { hash: string };
+    res: { base64: string; mimeType: string } | null;
+  };
+  CAPTURE_SELECTION: { req: Record<string, never>; res: CaptureResult | null };
+  CAPTURE_IMAGE: { req: { src: string; alt?: string }; res: CaptureResult };
+  CAPTURE_PAGE: { req: Record<string, never>; res: CaptureResult };
+  CAPTURE_READY: { req: CaptureReadyData; res: void };
+  SAVE_SNIP: {
+    req: {
+      treeId: TreeId;
+      parentId: NodeId;
+      title: string;
+      snipData: SnipData;
+      note?: string;
+      searchText?: string;
+      linkToTreeId?: TreeId;
+      linkToNodeId?: NodeId;
+    };
+    res: Node;
+  };
+  GET_CONTEXT: { req: Record<string, never>; res: CaptureContext };
+  TREE_CHANGED: { req: { treeId: TreeId }; res: void };
+  SHOW_TOAST: { req: { title: string; error?: boolean }; res: void };
 }
 
 // --- Wire format ---
@@ -109,7 +186,10 @@ export async function sendMessage<T extends MessageType>(
   const response = (await browser.runtime.sendMessage({
     type,
     data,
-  })) as MessageResponse<T>;
+  })) as MessageResponse<T> | undefined;
+  if (!response) {
+    throw new Error(`No response from background for ${type} — service worker may have crashed`);
+  }
   if (!response.ok) {
     throw new Error(response.error || 'Unknown error');
   }

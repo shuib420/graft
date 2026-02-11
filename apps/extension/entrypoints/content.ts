@@ -29,6 +29,10 @@ async function handleMessage(message: { type: string; data?: any }): Promise<any
     case 'CAPTURE_PAGE':
       return captureFullPage();
 
+    case 'SHOW_TOAST':
+      showToast(message.data.title, message.data.error);
+      return;
+
     default:
       return null;
   }
@@ -105,4 +109,105 @@ function getSelectionHtml(selection: Selection): string {
     container.appendChild(selection.getRangeAt(i).cloneContents());
   }
   return container.innerHTML;
+}
+
+// --- Toast notification ---
+
+const TOAST_CSS = `
+  :host {
+    all: initial;
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    z-index: 2147483647;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    max-width: 360px;
+    background: rgba(24, 24, 27, 0.92);
+    color: #f4f4f5;
+    font-size: 13px;
+    line-height: 1.4;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    animation: slideIn 200ms ease-out;
+  }
+  .toast.error {
+    background: rgba(127, 29, 29, 0.92);
+  }
+  .toast.out {
+    animation: slideOut 150ms ease-in forwards;
+  }
+  .toast-icon {
+    flex-shrink: 0;
+    font-size: 15px;
+  }
+  .toast-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes slideOut {
+    from { opacity: 1; transform: translateY(0); }
+    to { opacity: 0; transform: translateY(8px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .toast, .toast.out { animation: none; }
+  }
+`;
+
+let currentToastHost: HTMLElement | null = null;
+
+function showToast(title: string, error?: boolean): void {
+  // Remove existing toast immediately
+  if (currentToastHost) {
+    currentToastHost.remove();
+    currentToastHost = null;
+  }
+
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'closed' });
+
+  const style = document.createElement('style');
+  style.textContent = TOAST_CSS;
+
+  const toast = document.createElement('div');
+  toast.className = error ? 'toast error' : 'toast';
+
+  const icon = document.createElement('span');
+  icon.className = 'toast-icon';
+  icon.textContent = error ? '\u2718' : '\u2714';
+
+  const text = document.createElement('span');
+  text.className = 'toast-text';
+  text.textContent = error ? title : `Saved: ${title}`;
+
+  toast.appendChild(icon);
+  toast.appendChild(text);
+  shadow.appendChild(style);
+  shadow.appendChild(toast);
+  document.body.appendChild(host);
+  currentToastHost = host;
+
+  // Auto-dismiss
+  setTimeout(() => {
+    toast.classList.add('out');
+    toast.addEventListener('animationend', () => {
+      host.remove();
+      if (currentToastHost === host) currentToastHost = null;
+    });
+    // Fallback removal if animationend doesn't fire (reduced motion)
+    setTimeout(() => {
+      host.remove();
+      if (currentToastHost === host) currentToastHost = null;
+    }, 200);
+  }, 3000);
 }

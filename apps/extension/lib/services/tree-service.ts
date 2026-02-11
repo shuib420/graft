@@ -145,6 +145,7 @@ export async function createSnip(
   title: string,
   snipData: SnipData,
   note?: string,
+  searchText?: string,
 ): Promise<Node> {
   const store = getStore();
   const nodeId = generateNodeId();
@@ -181,9 +182,9 @@ export async function createSnip(
   tree.meta.updated = now;
   await store.trees.update(tree);
 
-  // Index for search with clean text from source or note
-  const searchText = note ?? snipData.source.pageTitle;
-  await store.search.index(treeId, node, searchText);
+  // Index for search with combined content body, note, and page title
+  const indexText = [searchText, note, snipData.source.pageTitle].filter(Boolean).join(' ');
+  await store.search.index(treeId, node, indexText);
 
   return node;
 }
@@ -219,7 +220,7 @@ export async function updateNodeNote(
   node.note = note;
   node.updated = Date.now();
   await store.nodes.update(treeId, node);
-  await store.search.index(treeId, node);
+  await store.search.index(treeId, node, note);
 }
 
 export async function deleteNode(

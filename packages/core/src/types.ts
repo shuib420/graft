@@ -211,6 +211,12 @@ export interface NodeRef {
   node: NodeId;
 }
 
+export interface TextRange {
+  text: string;
+  startOffset: number;
+  endOffset: number;
+}
+
 export interface CrossLink {
   id: string;
   from: NodeRef;
@@ -218,6 +224,7 @@ export interface CrossLink {
   createdBy: Address;
   created: Timestamp;
   label?: string;
+  textRange?: TextRange;
   bidirectional: boolean;
   signature: string; // hex(ed25519 signature)
 }

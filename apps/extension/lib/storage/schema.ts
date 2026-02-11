@@ -51,6 +51,7 @@ export interface SearchRow {
   nodeId: string;
   title: string;
   text: string; // searchable text content
+  contentType?: string;
 }
 
 // Phase 2: Network

@@ -1,4 +1,5 @@
 import nacl from 'tweetnacl';
+import { argon2id } from '@noble/hashes/argon2';
 
 /**
  * Encrypt data with a symmetric key (XSalsa20-Poly1305).
@@ -84,4 +85,14 @@ export function encode(str: string): Uint8Array {
  */
 export function decode(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Derive a 32-byte encryption key from a passphrase using Argon2id.
+ * Used for encrypting identity secrets at rest.
+ */
+export function kdf(passphrase: string, salt: Uint8Array): Uint8Array {
+  // m: 4096 (4MB) — browser-safe. Native apps can use 65536 (64MB).
+  // t: 3 iterations still provides strong brute-force resistance.
+  return argon2id(encode(passphrase), salt, { t: 3, m: 4096, p: 1, dkLen: 32 });
 }

@@ -1,7 +1,17 @@
 import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
-import type { TreeId, NodeId, Node } from '@kt/core';
+import type { TreeId, NodeId, Node, SnipFile, CrossLink, TextRange } from '@kt/core';
 import { sendMessage } from '../../../lib/messages';
+import { GraftDialog } from './GraftDialog';
+
+function decodeBase64(base64: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
 
 function formatDate(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString('en-US', {
@@ -46,13 +56,40 @@ const contentTypeLabels: Record<string, string> = {
   note: 'Note',
 };
 
+interface LinkedSnip extends CrossLink {
+  direction: 'outgoing' | 'incoming';
+  linkedTreeId: TreeId;
+  linkedNodeId: NodeId;
+  linkedTitle?: string;
+}
+
 interface NodeDetailProps {
   treeId: TreeId;
   nodeId: NodeId;
   onBack: () => void;
+  onNavigateToNode?: (treeId: TreeId, nodeId: NodeId) => void;
 }
 
-export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
+// Highlight text ranges from crosslinks in HTML content
+function applyTextHighlights(html: string, links: LinkedSnip[]): string {
+  const rangedLinks = links.filter((l) => l.textRange?.text);
+  if (rangedLinks.length === 0) return html;
+
+  let result = html;
+  for (const link of rangedLinks) {
+    const text = link.textRange!.text;
+    // Escape regex special chars
+    const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Only replace the first occurrence to avoid over-marking
+    result = result.replace(
+      new RegExp(`(?<!<[^>]*)${escaped}`, ''),
+      `<mark data-crosslink-id="${link.id}" title="Linked to: ${link.linkedTitle || 'another snip'}">${text}</mark>`,
+    );
+  }
+  return result;
+}
+
+export function NodeDetail({ treeId, nodeId, onBack, onNavigateToNode }: NodeDetailProps) {
   const [node, setNode] = useState<Node | null>(null);
   const [loading, setLoading] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -61,15 +98,99 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbEntry[]>([]);
+  const [contentHtml, setContentHtml] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [showGraftDialog, setShowGraftDialog] = useState(false);
+  const [linkedSnips, setLinkedSnips] = useState<LinkedSnip[]>([]);
   const titleInputRef = useRef<HTMLInputElement>(null);
+
+  // Text selection state
+  const [selectionText, setSelectionText] = useState<string | null>(null);
+  const [selectionRange, setSelectionRange] = useState<TextRange | null>(null);
+  const [floatingToolbarPos, setFloatingToolbarPos] = useState<{ top: number; left: number } | null>(null);
+  const snipContentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     loadNode();
   }, [treeId, nodeId]);
 
+  // Text selection listener
+  useEffect(() => {
+    function handleMouseUp() {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !snipContentRef.current) {
+        setSelectionText(null);
+        setFloatingToolbarPos(null);
+        return;
+      }
+
+      // Check if selection is within the snip content
+      const range = selection.getRangeAt(0);
+      if (!snipContentRef.current.contains(range.commonAncestorContainer)) {
+        setSelectionText(null);
+        setFloatingToolbarPos(null);
+        return;
+      }
+
+      const text = selection.toString().trim();
+      if (!text) {
+        setSelectionText(null);
+        setFloatingToolbarPos(null);
+        return;
+      }
+
+      // Calculate offset within the snip content's text
+      const fullText = snipContentRef.current.textContent || '';
+      const startOffset = fullText.indexOf(text);
+      const endOffset = startOffset + text.length;
+
+      setSelectionText(text);
+      setSelectionRange({
+        text,
+        startOffset: Math.max(0, startOffset),
+        endOffset,
+      });
+
+      // Position the floating toolbar near the selection
+      const rect = range.getBoundingClientRect();
+      const containerRect = snipContentRef.current.getBoundingClientRect();
+      setFloatingToolbarPos({
+        top: rect.top - containerRect.top - 36,
+        left: Math.max(0, rect.left - containerRect.left + rect.width / 2 - 40),
+      });
+    }
+
+    document.addEventListener('mouseup', handleMouseUp);
+    return () => document.removeEventListener('mouseup', handleMouseUp);
+  }, []);
+
+  // Click handler for mark elements (crosslink highlights)
+  useEffect(() => {
+    function handleClick(e: Event) {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'MARK' && target.dataset.crosslinkId) {
+        const link = linkedSnips.find((l) => l.id === target.dataset.crosslinkId);
+        if (link && onNavigateToNode) {
+          onNavigateToNode(link.linkedTreeId, link.linkedNodeId);
+        }
+      }
+    }
+
+    const container = snipContentRef.current;
+    if (container) {
+      container.addEventListener('click', handleClick);
+      return () => container.removeEventListener('click', handleClick);
+    }
+  }, [linkedSnips, onNavigateToNode]);
+
   async function loadNode() {
     setLoading(true);
     setShowDeleteConfirm(false);
+    setContentHtml(null);
+    setImageUrl(null);
+    setLinkedSnips([]);
+    setSelectionText(null);
+    setFloatingToolbarPos(null);
     try {
       const [result, allNodes] = await Promise.all([
         sendMessage('NODE_GET', { treeId, nodeId }),
@@ -86,11 +207,69 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
           nodesMap.set(n.id, n);
         }
         setBreadcrumbs(buildBreadcrumbs(result.id, nodesMap));
+
+        // Fetch blob content for snips
+        if (result.snip?.files) {
+          loadSnipContent(result.snip.files, result.snip.contentType);
+        }
+
+        // Fetch crosslinks
+        loadCrossLinks();
       }
     } catch (err) {
       console.error('Failed to load node:', err);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadCrossLinks() {
+    try {
+      const links = await sendMessage('CROSSLINKS_FOR_NODE', { treeId, nodeId });
+      // Resolve titles for linked nodes
+      const enriched: LinkedSnip[] = await Promise.all(
+        links.map(async (link) => {
+          let linkedTitle: string | undefined;
+          try {
+            const linkedNode = await sendMessage('NODE_GET', {
+              treeId: link.linkedTreeId,
+              nodeId: link.linkedNodeId,
+            });
+            linkedTitle = linkedNode?.title;
+          } catch {
+            // Node may have been deleted
+          }
+          return { ...link, linkedTitle };
+        }),
+      );
+      setLinkedSnips(enriched);
+    } catch (err) {
+      console.error('Failed to load crosslinks:', err);
+    }
+  }
+
+  async function loadSnipContent(files: SnipFile[], contentType: string) {
+    try {
+      const primaryFile = files.find((f) => f.role === 'primary');
+      if (primaryFile) {
+        const blob = await sendMessage('BLOB_GET', { hash: primaryFile.sha256 });
+        if (blob) {
+          const text = decodeBase64(blob.base64);
+          setContentHtml(text);
+        }
+      }
+
+      if (contentType === 'image') {
+        const mediaFile = files.find((f) => f.role === 'media');
+        if (mediaFile) {
+          const blob = await sendMessage('BLOB_GET', { hash: mediaFile.sha256 });
+          if (blob) {
+            setImageUrl(decodeBase64(blob.base64));
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load snip content:', err);
     }
   }
 
@@ -142,6 +321,20 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
     }
   }
 
+  async function handleDeleteLink(linkTreeId: TreeId, linkId: string) {
+    try {
+      await sendMessage('CROSSLINK_DELETE', { treeId: linkTreeId, linkId });
+      setLinkedSnips((prev) => prev.filter((l) => l.id !== linkId));
+    } catch (err) {
+      console.error('Failed to delete crosslink:', err);
+    }
+  }
+
+  function handleFloatingGraft() {
+    setShowGraftDialog(true);
+    setFloatingToolbarPos(null);
+  }
+
   if (loading) {
     return (
       <div class="panel">
@@ -174,7 +367,9 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
   const sourceDomain = node.snip?.source.domain;
   const capturedAt = node.snip?.source.capturedAt ?? node.created;
   const contentType = node.snip?.contentType;
-  const pageTitle = node.snip?.source.pageTitle;
+
+  // Apply crosslink text highlights to content HTML
+  const displayHtml = contentHtml ? applyTextHighlights(contentHtml, linkedSnips) : null;
 
   return (
     <div class="panel">
@@ -231,7 +426,7 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
             />
           ) : (
             <h2
-              class="header-title"
+              class="detail-title"
               onClick={() => {
                 setEditingTitle(true);
                 setTimeout(() => titleInputRef.current?.focus(), 0);
@@ -265,6 +460,13 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
                   {contentTypeLabels[contentType] || contentType}
                 </span>
               )}
+              <button
+                class="btn btn-accent btn-sm"
+                onClick={() => setShowGraftDialog(true)}
+                style="margin-left: auto;"
+              >
+                Graft
+              </button>
             </div>
           </div>
 
@@ -281,46 +483,83 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
 
           <div class="divider" />
 
-          {/* Content preview */}
+          {/* Content */}
           {node.snip && (
-            <div class="card">
-              <div class="card-content">
-                {pageTitle && (
-                  <p class="meta-row" style="margin-bottom: var(--space-2);">
-                    From: {pageTitle}
-                  </p>
+            contentType === 'image' && imageUrl ? (
+              <div class="snip-image-wrap">
+                <img
+                  class="snip-image"
+                  src={imageUrl}
+                  alt={node.title}
+                  loading="lazy"
+                />
+              </div>
+            ) : displayHtml ? (
+              <div style="position: relative;">
+                <div
+                  ref={snipContentRef}
+                  class="snip-content"
+                  dangerouslySetInnerHTML={{ __html: displayHtml }}
+                />
+                {/* Floating Graft toolbar on text selection */}
+                {floatingToolbarPos && selectionText && (
+                  <div
+                    class="graft-floating-toolbar"
+                    style={`top: ${floatingToolbarPos.top}px; left: ${floatingToolbarPos.left}px;`}
+                  >
+                    <button
+                      class="btn btn-accent btn-sm"
+                      onClick={handleFloatingGraft}
+                    >
+                      Graft
+                    </button>
+                  </div>
                 )}
-                {contentType === 'image' ? (
-                  <p class="meta-row">
-                    [Image captured from {sourceDomain || 'page'}]
-                  </p>
-                ) : contentType === 'video' ? (
-                  <p class="meta-row">
-                    [Video from {sourceDomain || 'page'}]
-                  </p>
-                ) : contentType === 'audio' ? (
-                  <p class="meta-row">
-                    [Audio from {sourceDomain || 'page'}]
-                  </p>
-                ) : contentType === 'pdf' ? (
-                  <p class="meta-row">
-                    [PDF document from {sourceDomain || 'page'}]
-                  </p>
-                ) : contentType === 'code' ? (
-                  <p class="meta-row">
-                    [Code snippet from {sourceDomain || 'page'}]
-                  </p>
-                ) : contentType === 'text' || contentType === 'note' ? (
-                  <p>
-                    {node.snip.analysis?.summary ||
-                      pageTitle ||
-                      'Captured text content'}
-                  </p>
-                ) : (
-                  <p>
-                    {pageTitle || 'Captured content'}
-                  </p>
-                )}
+              </div>
+            ) : (
+              <div class="snip-loading">
+                <span class="meta-row">Loading...</span>
+              </div>
+            )
+          )}
+
+          {/* Linked snips (Grafts) */}
+          {linkedSnips.length > 0 && (
+            <div class="grafts-section">
+              <div class="field-label">
+                Grafts ({linkedSnips.length})
+              </div>
+              <div class="grafts-list">
+                {linkedSnips.map((link) => (
+                  <div key={link.id} class="graft-item">
+                    <span class="graft-direction">
+                      {link.direction === 'outgoing' ? '\u2192' : '\u2190'}
+                    </span>
+                    <button
+                      class="graft-link"
+                      onClick={() =>
+                        onNavigateToNode?.(link.linkedTreeId, link.linkedNodeId)
+                      }
+                    >
+                      {link.linkedTitle || 'Unknown node'}
+                    </button>
+                    {link.label && (
+                      <span class="graft-label">{link.label}</span>
+                    )}
+                    {link.textRange && (
+                      <span class="graft-label" title={link.textRange.text}>
+                        "{link.textRange.text.length > 30 ? link.textRange.text.slice(0, 30) + '...' : link.textRange.text}"
+                      </span>
+                    )}
+                    <button
+                      class="btn btn-ghost btn-sm graft-remove"
+                      onClick={() => handleDeleteLink(treeId, link.id)}
+                      title="Remove link"
+                    >
+                      {'\u00D7'}
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -371,6 +610,26 @@ export function NodeDetail({ treeId, nodeId, onBack }: NodeDetailProps) {
           )}
         </div>
       </div>
+
+      {/* Graft Dialog */}
+      {showGraftDialog && (
+        <GraftDialog
+          fromTreeId={treeId}
+          fromNodeId={nodeId}
+          textRange={selectionRange ?? undefined}
+          onCreated={() => {
+            setShowGraftDialog(false);
+            setSelectionText(null);
+            setSelectionRange(null);
+            loadCrossLinks();
+          }}
+          onCancel={() => {
+            setShowGraftDialog(false);
+            setSelectionText(null);
+            setSelectionRange(null);
+          }}
+        />
+      )}
     </div>
   );
 }

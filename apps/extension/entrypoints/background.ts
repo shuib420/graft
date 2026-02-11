@@ -13,6 +13,18 @@ import {
   getNodesByTree,
   updateNodeNote,
 } from '../lib/services/tree-service';
+import { captureContent, saveSnip } from '../lib/services/capture-service';
+import {
+  isSetUp,
+  isUnlocked,
+  setup,
+  unlock,
+} from '../lib/services/identity-service';
+import {
+  createCrossLink,
+  deleteCrossLink,
+  getCrossLinksForNode,
+} from '../lib/services/crosslink-service';
 import { getStore } from '../lib/storage';
 import { defineBackground } from 'wxt/utils/define-background';
 import type { Message, MessageResponse, MessageType } from '../lib/messages';
@@ -98,6 +110,62 @@ async function handleMessage(
         return { ok: true };
       }
 
+      // --- Identity ---
+      case 'IDENTITY_STATUS': {
+        const setUp = await isSetUp();
+        return { ok: true, data: { isSetUp: setUp, isUnlocked: isUnlocked() } };
+      }
+      case 'IDENTITY_SETUP': {
+        const d = data as Message<'IDENTITY_SETUP'>['data'];
+        const result = await setup(d.passphrase);
+        return { ok: true, data: result };
+      }
+      case 'IDENTITY_UNLOCK': {
+        const d = data as Message<'IDENTITY_UNLOCK'>['data'];
+        const success = await unlock(d.passphrase);
+        return { ok: true, data: { success } };
+      }
+
+      // --- CrossLinks ---
+      case 'CROSSLINK_CREATE': {
+        const d = data as Message<'CROSSLINK_CREATE'>['data'];
+        const result = await createCrossLink(
+          d.fromTreeId,
+          d.fromNodeId,
+          d.toTreeId,
+          d.toNodeId,
+          d.label,
+          d.textRange,
+        );
+        return { ok: true, data: result };
+      }
+      case 'CROSSLINK_DELETE': {
+        const d = data as Message<'CROSSLINK_DELETE'>['data'];
+        await deleteCrossLink(d.treeId, d.linkId);
+        return { ok: true };
+      }
+      case 'CROSSLINKS_FOR_NODE': {
+        const d = data as Message<'CROSSLINKS_FOR_NODE'>['data'];
+        const result = await getCrossLinksForNode(d.treeId, d.nodeId);
+        return { ok: true, data: result };
+      }
+
+      // --- Save Snip (from SaveSnipDialog) ---
+      case 'SAVE_SNIP': {
+        const d = data as Message<'SAVE_SNIP'>['data'];
+        const result = await saveSnip(
+          d.treeId,
+          d.parentId,
+          d.title,
+          d.snipData,
+          d.note,
+          d.searchText,
+          d.linkToTreeId,
+          d.linkToNodeId,
+        );
+        return { ok: true, data: result };
+      }
+
       // --- Search ---
       case 'SEARCH': {
         const d = data as Message<'SEARCH'>['data'];
@@ -106,12 +174,26 @@ async function handleMessage(
         return { ok: true, data: result };
       }
 
-      // --- Capture (stubs for now) ---
-      case 'CAPTURE_SELECTION':
-      case 'CAPTURE_IMAGE':
-      case 'CAPTURE_PAGE':
-      case 'GET_CONTEXT': {
-        return { ok: true, data: null };
+      // --- Blobs ---
+      case 'BLOB_GET': {
+        const d = data as Message<'BLOB_GET'>['data'];
+        const store = getStore();
+        const blob = await store.blobs.get(d.hash);
+        if (!blob) return { ok: true, data: null };
+        // Convert Uint8Array to base64 for JSON message passing
+        let binary = '';
+        const bytes = blob.data;
+        for (let i = 0; i < bytes.byteLength; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        const base64 = btoa(binary);
+        return { ok: true, data: { base64, mimeType: blob.mimeType } };
+      }
+
+      // --- Notifications (no-op in background, handled by side panel) ---
+      case 'TREE_CHANGED':
+      case 'CAPTURE_READY': {
+        return { ok: true };
       }
 
       default:
@@ -145,9 +227,53 @@ export default defineBackground(() => {
   });
 
   // 2. Handle context menu clicks
-  browser.contextMenus.onClicked.addListener((_info, _tab) => {
-    // Full capture flow is wired up with the save dialog in a future step.
-    // For now context menu clicks are registered but not yet connected.
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (!tab?.id) return;
+
+    let message: Message;
+    switch (info.menuItemId) {
+      case 'snip-selection':
+        message = { type: 'CAPTURE_SELECTION', data: {} };
+        break;
+      case 'snip-image':
+        message = {
+          type: 'CAPTURE_IMAGE',
+          data: { src: info.srcUrl ?? '', alt: '' },
+        };
+        break;
+      case 'snip-page':
+        message = { type: 'CAPTURE_PAGE', data: {} };
+        break;
+      default:
+        return;
+    }
+
+    (async () => {
+      const captureData = await captureContent(
+        tab.id!,
+        message as Message<'CAPTURE_SELECTION' | 'CAPTURE_IMAGE' | 'CAPTURE_PAGE'>,
+      );
+      if (!captureData) return;
+
+      // Open side panel first, then send capture data
+      try {
+        await browser.sidePanel.open({ tabId: tab.id! });
+      } catch {
+        // Side panel may already be open or API unavailable
+      }
+
+      // Small delay to let side panel initialize
+      setTimeout(() => {
+        browser.runtime
+          .sendMessage({
+            type: 'CAPTURE_READY',
+            data: captureData,
+          })
+          .catch(() => {});
+      }, 300);
+    })().catch((e) => {
+      console.error('[background] Capture failed:', e);
+    });
   });
 
   // 3. Handle messages from sidepanel / popup / content scripts
@@ -159,7 +285,37 @@ export default defineBackground(() => {
   );
 
   // 4. Keyboard shortcut
-  browser.commands?.onCommand?.addListener((_command) => {
-    // Will trigger capture on active tab once content scripts are wired.
+  browser.commands?.onCommand?.addListener(async (_command) => {
+    try {
+      const [tab] = await browser.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab?.id) return;
+
+      const message: Message<'CAPTURE_PAGE'> = {
+        type: 'CAPTURE_PAGE',
+        data: {},
+      };
+      const captureData = await captureContent(tab.id, message);
+      if (!captureData) return;
+
+      try {
+        await browser.sidePanel.open({ tabId: tab.id });
+      } catch {
+        // Side panel may already be open
+      }
+
+      setTimeout(() => {
+        browser.runtime
+          .sendMessage({
+            type: 'CAPTURE_READY',
+            data: captureData,
+          })
+          .catch(() => {});
+      }, 300);
+    } catch (e) {
+      console.error('[background] Keyboard capture failed:', e);
+    }
   });
 });

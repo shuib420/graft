@@ -76,6 +76,26 @@ export function TreeList({ onSelectNode }: TreeListProps) {
     loadTrees();
   }, []);
 
+  // Listen for TREE_CHANGED notifications from background (after captures)
+  useEffect(() => {
+    function onMessage(message: { type: string; data?: { treeId?: TreeId } }) {
+      if (message.type === 'TREE_CHANGED' && message.data?.treeId) {
+        // Invalidate cached nodes for this tree so it reloads fresh
+        setNodesCache((prev) => {
+          const next = new Map(prev);
+          next.delete(message.data!.treeId!);
+          return next;
+        });
+        loadTrees();
+      }
+    }
+
+    browser.runtime.onMessage.addListener(onMessage);
+    return () => {
+      browser.runtime.onMessage.removeListener(onMessage);
+    };
+  }, []);
+
   async function loadTrees() {
     try {
       const result = await sendMessage('TREE_LIST', {});
@@ -379,7 +399,7 @@ export function TreeList({ onSelectNode }: TreeListProps) {
                 onClick={() => onSelectNode(result.treeId, result.nodeId)}
               >
                 <span class="tree-item-toggle hidden">{'\u25B6'}</span>
-                <span class="tree-item-icon">{'\u{1F4C4}'}</span>
+                <span class="tree-item-icon">{contentTypeIcons[result.contentType ?? 'text'] ?? '\u{1F4C4}'}</span>
                 <span class="tree-item-label">{result.title}</span>
               </div>
               {result.snippet && (

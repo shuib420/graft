@@ -29,6 +29,7 @@ export type {
   SuggestedLink,
   SnipAnalysis,
   NodeRef,
+  TextRange,
   CrossLink,
   // Phase 2
   TrackedTree,
@@ -75,6 +76,7 @@ export {
   canonicalize,
   encode,
   decode,
+  kdf,
 } from './crypto.js';
 
 // IDs

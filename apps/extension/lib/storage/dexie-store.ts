@@ -251,6 +251,7 @@ class DexieSearchStore implements ISearchStore {
       nodeId: node.id,
       title: node.title.toLowerCase(),
       text: (text ?? '').toLowerCase(),
+      contentType: node.snip?.contentType,
     });
   }
 
@@ -276,6 +277,7 @@ class DexieSearchStore implements ISearchStore {
           title: row.title,
           snippet,
           score: titleMatch ? 2 : 1,
+          contentType: row.contentType,
         });
       }
     });

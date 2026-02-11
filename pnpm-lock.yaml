@@ -41,6 +41,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@noble/hashes':
+        specifier: ^1.7.1
+        version: 1.8.0
       '@scure/bip39':
         specifier: ^1.4.0
         version: 1.6.0
