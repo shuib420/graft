@@ -29,6 +29,7 @@ export function isUnlocked(): boolean {
 
 export function lock(): void {
   currentIdentity = null;
+  chrome.storage.session.remove('_ik').catch(() => {});
 }
 
 export function getCurrentIdentity(): Identity {
@@ -52,6 +53,7 @@ export async function setup(passphrase: string): Promise<{ mnemonic: string; add
 
   await encryptAndStore(identity, passphrase);
   currentIdentity = identity;
+  await chrome.storage.session.set({ _ik: passphrase });
 
   return { mnemonic, address: getAddress(identity) };
 }
@@ -75,7 +77,25 @@ export async function unlock(passphrase: string): Promise<boolean> {
 
   const publicKey = hexToBytes(stored.publicKey);
   currentIdentity = { signingPublicKey: publicKey, signingSecretKey: secretKey };
+  await chrome.storage.session.set({ _ik: passphrase });
   return true;
+}
+
+/**
+ * Attempt to re-unlock identity from session storage.
+ * Called on service worker restart to restore identity without user interaction.
+ * Uses chrome.storage.session which persists across SW restarts but not browser restarts.
+ */
+export async function tryAutoUnlock(): Promise<boolean> {
+  if (currentIdentity) return true;
+  try {
+    const session = await chrome.storage.session.get('_ik');
+    const passphrase = session._ik;
+    if (!passphrase) return false;
+    return await unlock(passphrase);
+  } catch {
+    return false;
+  }
 }
 
 // --- Internals ---

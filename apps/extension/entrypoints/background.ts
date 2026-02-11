@@ -281,6 +281,12 @@ async function handleMessage(
 ): Promise<MessageResponse<MessageType>> {
   const { type, data } = message;
 
+  // Auto-re-unlock identity if service worker was restarted
+  if (!isUnlocked()) {
+    const { tryAutoUnlock } = await import('../lib/services/identity-service');
+    await tryAutoUnlock();
+  }
+
   try {
     switch (type) {
       // --- Tree operations ---
