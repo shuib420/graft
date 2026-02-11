@@ -15,8 +15,7 @@ import { TreePackager } from './tree-packager';
 
 const TRACKERS = [
   'wss://tracker.openwebtorrent.com',
-  'wss://tracker.btorrent.xyz',
-  'wss://tracker.files.fm:7073/announce',
+  'wss://tracker.webtorrent.dev',
 ];
 
 export interface SeedingInfo {
@@ -63,7 +62,7 @@ export class TorrentManager {
     tree: Tree,
     identity: Identity,
     blobGetter: BlobGetter,
-    getSeq: SeqGetter,
+    _getSeq: SeqGetter,
     incrementSeq: SeqIncrementer,
   ): Promise<{ infoHash: string; seq: number }> {
     // 1. Package tree into files
@@ -77,15 +76,17 @@ export class TorrentManager {
     }
 
     // 3. Seed files as torrent
+    console.log(`[torrent-manager] publishTree: seeding ${files.length} files (pieceLength=${pieceLength})...`);
     const torrent = await new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Torrent seed timed out')), 30_000);
       this.client.seed(files as any, {
         announce: TRACKERS,
         pieceLength,
       } as any, (t: any) => {
+        clearTimeout(timer);
+        console.log(`[torrent-manager] publishTree: torrent created, infoHash=${t.infoHash}`);
         resolve(t);
       });
-      // Timeout after 30s
-      setTimeout(() => reject(new Error('Torrent seed timed out')), 30_000);
     });
 
     this.activeTorrents.set(tree.id, torrent);
@@ -120,7 +121,7 @@ export class TorrentManager {
   async publishForest(
     forest: Forest,
     identity: Identity,
-    getSeq: SeqGetter,
+    _getSeq: SeqGetter,
     incrementSeq: SeqIncrementer,
   ): Promise<{ infoHash: string; seq: number }> {
     const { files, pieceLength } = this.packager.packageForest(forest);
@@ -133,13 +134,14 @@ export class TorrentManager {
     }
 
     const torrent = await new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Forest torrent seed timed out')), 30_000);
       this.client.seed(files as any, {
         announce: TRACKERS,
         pieceLength,
       } as any, (t: any) => {
+        clearTimeout(timer);
         resolve(t);
       });
-      setTimeout(() => reject(new Error('Forest torrent seed timed out')), 30_000);
     });
 
     this.activeTorrents.set('__forest__', torrent);
@@ -167,32 +169,62 @@ export class TorrentManager {
 
   /**
    * Resolve a tree from the DHT by owner's public key and treeId.
+   * If knownInfoHash is provided (from forest metadata), skip DHT lookup
+   * and download the torrent directly — much more reliable.
    */
   async resolveTree(
     ownerPubKeyHex: string,
     treeId: string,
+    knownInfoHash?: string,
   ): Promise<ResolveResult | null> {
-    const ownerPubKey = hexToBytes(ownerPubKeyHex);
-    const salt = encode(treeId);
-    const target = computeTarget(ownerPubKey, salt);
+    console.log(`[torrent-manager] resolveTree: owner=${ownerPubKeyHex.slice(0, 16)}... treeId=${treeId} knownInfoHash=${knownInfoHash ?? 'none'}`);
 
-    const entry = await this.resolver.get(target);
-    if (!entry) return null;
+    let infoHash: string;
+    let seq = 0;
 
-    // Verify signature
-    if (!verifyDHTValue(entry.k, entry.sig, entry.seq, entry.v, entry.salt)) {
-      console.warn('[torrent-manager] Invalid DHT signature for tree', treeId);
-      return null;
+    if (knownInfoHash) {
+      // Fast path: infohash from forest metadata, skip DHT lookup
+      infoHash = knownInfoHash;
+      console.log(`[torrent-manager] resolveTree: using known infohash=${infoHash}`);
+    } else {
+      // Slow path: DHT lookup
+      const ownerPubKey = hexToBytes(ownerPubKeyHex);
+      const salt = encode(treeId);
+      const target = computeTarget(ownerPubKey, salt);
+      console.log(`[torrent-manager] resolveTree: computed target=${target}`);
+
+      const entry = await this.resolver.get(target);
+      if (!entry) {
+        console.log('[torrent-manager] resolveTree: DHT get returned null (not found)');
+        return null;
+      }
+      console.log(`[torrent-manager] resolveTree: DHT entry found, seq=${entry.seq}, v=${bytesToHex(entry.v)}`);
+
+      // Verify signature
+      if (!verifyDHTValue(entry.k, entry.sig, entry.seq, entry.v, entry.salt)) {
+        console.warn('[torrent-manager] resolveTree: Invalid DHT signature for tree', treeId);
+        return null;
+      }
+      console.log('[torrent-manager] resolveTree: signature verified');
+
+      infoHash = bytesToHex(entry.v);
+      seq = entry.seq;
     }
 
-    const infoHash = bytesToHex(entry.v);
+    console.log(`[torrent-manager] resolveTree: downloading torrent infoHash=${infoHash}`);
+
+    const isOwnTorrent = Array.from(this.activeTorrents.values()).some(
+      (t: any) => t.infoHash === infoHash,
+    );
 
     // Download torrent
     const torrent = await new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Torrent download timed out')), 60_000);
       this.client.add(infoHash, { announce: TRACKERS } as any, (t: any) => {
+        clearTimeout(timer);
+        console.log(`[torrent-manager] resolveTree: torrent ready, ${t.files.length} files, ${t.numPeers} peers`);
         resolve(t);
       });
-      setTimeout(() => reject(new Error('Torrent download timed out')), 60_000);
     });
 
     // Find and parse tree.json
@@ -200,7 +232,10 @@ export class TorrentManager {
       (f: any) => f.name === 'tree.json' || f.path.endsWith('/tree.json'),
     );
     if (!treeFile) {
-      torrent.destroy();
+      console.warn('[torrent-manager] resolveTree: tree.json not found in torrent files:', torrent.files.map((f: any) => f.path));
+      if (!isOwnTorrent) {
+        torrent.destroy();
+      }
       return null;
     }
 
@@ -213,42 +248,61 @@ export class TorrentManager {
     });
 
     const tree: Tree = JSON.parse(treeData);
+    console.log(`[torrent-manager] resolveTree: parsed tree "${tree.meta?.name ?? treeId}" with ${Object.keys(tree.nodes).length} nodes`);
 
     // Clean up torrent after reading
-    torrent.destroy();
+    if (!isOwnTorrent) {
+      torrent.destroy();
+    }
 
-    return { tree, infoHash, seq: entry.seq };
+    return { tree, infoHash, seq };
   }
 
   /**
    * Resolve a forest manifest from the DHT by owner's public key.
    */
   async resolveForest(ownerPubKeyHex: string): Promise<{ forest: Forest; seq: number } | null> {
+    console.log(`[torrent-manager] resolveForest: owner=${ownerPubKeyHex.slice(0, 16)}...`);
     const ownerPubKey = hexToBytes(ownerPubKeyHex);
     const target = computeTarget(ownerPubKey);
+    console.log(`[torrent-manager] resolveForest: computed target=${target}`);
 
     const entry = await this.resolver.get(target);
-    if (!entry) return null;
-
-    if (!verifyDHTValue(entry.k, entry.sig, entry.seq, entry.v)) {
-      console.warn('[torrent-manager] Invalid DHT signature for forest');
+    if (!entry) {
+      console.log('[torrent-manager] resolveForest: DHT get returned null (not found)');
       return null;
     }
+    console.log(`[torrent-manager] resolveForest: DHT entry found, seq=${entry.seq}, v=${bytesToHex(entry.v)}`);
+
+    if (!verifyDHTValue(entry.k, entry.sig, entry.seq, entry.v)) {
+      console.warn('[torrent-manager] resolveForest: Invalid DHT signature');
+      return null;
+    }
+    console.log('[torrent-manager] resolveForest: signature verified');
 
     const infoHash = bytesToHex(entry.v);
+    console.log(`[torrent-manager] resolveForest: downloading torrent infoHash=${infoHash}`);
+
+    const isOwnTorrent = this.activeTorrents.has('__forest__') &&
+      (this.activeTorrents.get('__forest__') as any).infoHash === infoHash;
 
     const torrent = await new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Forest torrent download timed out')), 60_000);
       this.client.add(infoHash, { announce: TRACKERS } as any, (t: any) => {
+        clearTimeout(timer);
+        console.log(`[torrent-manager] resolveForest: torrent ready, ${t.files.length} files, ${t.numPeers} peers`);
         resolve(t);
       });
-      setTimeout(() => reject(new Error('Forest torrent download timed out')), 60_000);
     });
 
     const forestFile = torrent.files.find(
       (f: any) => f.name === 'forest.json' || f.path.endsWith('forest.json'),
     );
     if (!forestFile) {
-      torrent.destroy();
+      console.warn('[torrent-manager] resolveForest: forest.json not found in torrent files:', torrent.files.map((f: any) => f.path));
+      if (!isOwnTorrent) {
+        torrent.destroy();
+      }
       return null;
     }
 
@@ -261,7 +315,10 @@ export class TorrentManager {
     });
 
     const forest: Forest = JSON.parse(forestData);
-    torrent.destroy();
+    console.log(`[torrent-manager] resolveForest: parsed forest with ${forest.trees.length} trees`);
+    if (!isOwnTorrent) {
+      torrent.destroy();
+    }
 
     return { forest, seq: entry.seq };
   }
