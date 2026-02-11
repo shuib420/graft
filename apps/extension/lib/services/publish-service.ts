@@ -8,6 +8,8 @@ import { bytesToHex } from '@kt/core';
 
 const DEBOUNCE_SECONDS = 60;
 
+type SendToOffscreen = (msg: { type: string; data?: any }) => Promise<any>;
+
 /**
  * Mark a tree as needing republish. Only acts on public trees.
  */
@@ -25,7 +27,9 @@ export async function markTreeDirty(treeId: TreeId): Promise<void> {
  * - dirty → debouncing (with 60s timer)
  * - debouncing past timer → publishTreeNow()
  */
-export async function processPublishQueue(): Promise<void> {
+export async function processPublishQueue(
+  sendToOffscreen: SendToOffscreen,
+): Promise<void> {
   const store = getStore();
   const now = Date.now();
 
@@ -43,7 +47,7 @@ export async function processPublishQueue(): Promise<void> {
     if (item.debounceUntil && item.debounceUntil > now) continue;
 
     try {
-      await publishTreeNow(item.treeId);
+      await publishTreeNow(item.treeId, sendToOffscreen);
     } catch (err) {
       console.error(`[publish] Failed to publish tree ${item.treeId}:`, err);
       // Revert to dirty for retry
@@ -56,7 +60,10 @@ export async function processPublishQueue(): Promise<void> {
 /**
  * Immediately publish a tree to the DHT via the offscreen document.
  */
-async function publishTreeNow(treeId: TreeId): Promise<void> {
+async function publishTreeNow(
+  treeId: TreeId,
+  sendToOffscreen: SendToOffscreen,
+): Promise<void> {
   const store = getStore();
   const item = await store.publishQueue.get(treeId);
   if (!item) return;
@@ -76,12 +83,28 @@ async function publishTreeNow(treeId: TreeId): Promise<void> {
     signingSecretKey: bytesToHex(identity.signingSecretKey),
   };
 
-  await sendToOffscreen({
+  const result = await sendToOffscreen({
     type: 'P2P_PUBLISH_TREE',
     data: { treeId, identity: identityData },
   });
 
-  // Mark as clean
+  if (!result?.ok) {
+    throw new Error(result?.error || 'Publish failed');
+  }
+
+  // Store infohash in TreeMeta so forest includes it for followers
+  if (result.infoHash) {
+    const tree = await store.trees.get(treeId);
+    if (tree) {
+      tree.meta.infohash = result.infoHash;
+      await store.trees.update(tree);
+    }
+    // Re-sync forests with updated infohash
+    const { syncForests } = await import('./tree-service');
+    await syncForests();
+  }
+
+  // Mark as clean only after confirmed success
   item.status = 'clean';
   item.lastPublished = Date.now();
   await store.publishQueue.update(item);
@@ -97,13 +120,4 @@ async function publishTreeNow(treeId: TreeId): Promise<void> {
   } catch (err) {
     console.error('[publish] Failed to republish forest:', err);
   }
-}
-
-/**
- * Send a message to the offscreen document.
- * The background script should call ensureOffscreen() before this.
- * The _target field ensures only the offscreen listener handles it.
- */
-async function sendToOffscreen(msg: { type: string; data?: any }): Promise<any> {
-  return chrome.runtime.sendMessage({ ...msg, _target: 'offscreen' });
 }

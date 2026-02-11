@@ -39,7 +39,7 @@ import {
 import { getStore } from '../lib/storage';
 import { defineBackground } from 'wxt/utils/define-background';
 import type { Message, MessageResponse, MessageType } from '../lib/messages';
-import { bytesToHex } from '@kt/core';
+import { bytesToHex, computeTarget, hexToBytes } from '@kt/core';
 
 // --- Offscreen document management ---
 
@@ -48,7 +48,6 @@ const OFFSCREEN_MAX_RETRIES = 3;
 const OFFSCREEN_RETRY_DELAY = 2_000;
 
 async function ensureOffscreen(): Promise<void> {
-  // @ts-expect-error — chrome.offscreen types may not be complete
   const contexts = await chrome.runtime.getContexts?.({
     contextTypes: ['OFFSCREEN_DOCUMENT'],
   });
@@ -68,7 +67,6 @@ async function ensureOffscreen(): Promise<void> {
         return; // Success
       } catch (err) {
         // Check if it already exists (race condition)
-        // @ts-expect-error — chrome.offscreen types may not be complete
         const check = await chrome.runtime.getContexts?.({
           contextTypes: ['OFFSCREEN_DOCUMENT'],
         });
@@ -89,7 +87,26 @@ async function ensureOffscreen(): Promise<void> {
 
 async function sendToOffscreen(msg: { type: string; data?: any }): Promise<any> {
   await ensureOffscreen();
-  return chrome.runtime.sendMessage({ ...msg, _target: 'offscreen' });
+
+  // Retry loop: offscreen document may be created but JS not loaded yet.
+  // chrome.runtime.sendMessage rejects with "Receiving end does not exist"
+  // when no listener is registered — retry after a delay.
+  const MAX_RETRIES = 4;
+  const RETRY_DELAY = 750;
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      return await chrome.runtime.sendMessage({ ...msg, _target: 'offscreen' });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('Receiving end does not exist') && attempt < MAX_RETRIES - 1) {
+        console.log(`[background] Offscreen not ready, retry ${attempt + 1}/${MAX_RETRIES} in ${RETRY_DELAY}ms`);
+        await new Promise((r) => setTimeout(r, RETRY_DELAY));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 function serializeIdentity(): { signingPublicKey: string; signingSecretKey: string } | null {
@@ -105,6 +122,156 @@ function serializeIdentity(): { signingPublicKey: string; signingSecretKey: stri
 
 function notifyUI(type: string, data?: Record<string, unknown>): void {
   browser.runtime.sendMessage({ type, data }).catch(() => {});
+}
+
+// --- Subscribe to followed users for push notifications ---
+
+async function subscribeToFollows(): Promise<void> {
+  try {
+    const follows = await listFollows();
+    if (follows.length === 0) return;
+
+    // Compute forest targets for all followed users
+    const targets = follows.map((f) => computeTarget(hexToBytes(f.address)));
+    await sendToOffscreen({
+      type: 'P2P_SUBSCRIBE',
+      data: { targets },
+    });
+    console.log(`[background] Subscribed to ${targets.length} followed user(s) for push updates`);
+  } catch (err) {
+    console.warn('[background] Failed to subscribe to follows:', err);
+  }
+}
+
+async function subscribeToUser(address: string): Promise<void> {
+  try {
+    const target = computeTarget(hexToBytes(address));
+    await sendToOffscreen({
+      type: 'P2P_SUBSCRIBE',
+      data: { targets: [target] },
+    });
+    console.log(`[background] Subscribed to user ${address.slice(0, 16)}... for push updates`);
+  } catch (err) {
+    console.warn('[background] Failed to subscribe to user:', err);
+  }
+}
+
+// --- Immediate P2P publish ---
+
+const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const PUBLISH_DEBOUNCE_MS = 3_000; // 3s debounce for content mutations
+
+/**
+ * Ensure the offscreen P2P engine is connected to the relay.
+ * Called before publish operations to avoid silent failures.
+ */
+async function ensureP2PConnected(): Promise<boolean> {
+  try {
+    const ping = await sendToOffscreen({ type: 'P2P_PING' });
+    if (ping?.connected) return true;
+  } catch {
+    // Not connected, try to connect
+  }
+  try {
+    const result = await sendToOffscreen({ type: 'P2P_CONNECT', data: {} });
+    return result?.ok ?? false;
+  } catch (err) {
+    console.warn('[background] Failed to establish P2P connection:', err);
+    return false;
+  }
+}
+
+/**
+ * Immediately publish a tree + forest to DHT via offscreen.
+ * No queue, no alarm, no 2-minute delay.
+ * Auto-connects to relay if not already connected.
+ */
+async function publishNow(treeId: string): Promise<void> {
+  const identityData = serializeIdentity();
+  if (!identityData) return;
+
+  try {
+    // Ensure we're connected before publishing
+    const connected = await ensureP2PConnected();
+    if (!connected) {
+      console.warn(`[background] Cannot publish ${treeId}: relay not available`);
+      return;
+    }
+
+    console.log(`[background] Publishing tree ${treeId} NOW`);
+    const treeResult = await sendToOffscreen({
+      type: 'P2P_PUBLISH_TREE',
+      data: { treeId, identity: identityData },
+    });
+    if (!treeResult?.ok) {
+      console.error(`[background] Tree publish failed:`, treeResult?.error);
+      return;
+    }
+    console.log(`[background] Tree ${treeId} published: infoHash=${treeResult.infoHash} seq=${treeResult.seq}`);
+
+    // Store infohash in TreeMeta so forest includes it for followers
+    const store = getStore();
+    const tree = await store.trees.get(treeId);
+    if (tree) {
+      tree.meta.infohash = treeResult.infoHash;
+      await store.trees.update(tree);
+      // Re-sync forest with updated infohash before publishing it
+      const { syncForests } = await import('../lib/services/tree-service');
+      await syncForests();
+    }
+
+    // Mark queue item as clean so alarm-based processPublishQueue doesn't re-publish
+    const queueItem = await store.publishQueue.get(treeId);
+    if (queueItem) {
+      queueItem.status = 'clean';
+      queueItem.lastPublished = Date.now();
+      await store.publishQueue.update(queueItem);
+    }
+
+    const forestResult = await sendToOffscreen({
+      type: 'P2P_PUBLISH_FOREST',
+      data: { identity: identityData },
+    });
+    if (!forestResult?.ok) {
+      console.error(`[background] Forest publish failed:`, forestResult?.error);
+    } else {
+      console.log(`[background] Forest published: infoHash=${forestResult.infoHash} seq=${forestResult.seq}`);
+    }
+  } catch (err) {
+    console.error(`[background] Publish failed for ${treeId}:`, err);
+  }
+}
+
+/**
+ * Publish a tree if it's public. For content mutations, debounces 3s
+ * so rapid edits don't spam torrents.
+ */
+function publishIfPublic(treeId: string, immediate = false): void {
+  getStore().trees.get(treeId).then((tree) => {
+    if (!tree || tree.meta.visibility !== 'public') return;
+
+    if (immediate) {
+      const existing = publishTimers.get(treeId);
+      if (existing) {
+        clearTimeout(existing);
+        publishTimers.delete(treeId);
+      }
+      publishNow(treeId).catch((err) => {
+        console.error(`[background] Immediate publish failed for ${treeId}:`, err);
+      });
+    } else {
+      const existing = publishTimers.get(treeId);
+      if (existing) clearTimeout(existing);
+      publishTimers.set(treeId, setTimeout(() => {
+        publishTimers.delete(treeId);
+        publishNow(treeId).catch((err) => {
+          console.error(`[background] Debounced publish failed for ${treeId}:`, err);
+        });
+      }, PUBLISH_DEBOUNCE_MS));
+    }
+  }).catch((err) => {
+    console.error(`[background] publishIfPublic check failed for ${treeId}:`, err);
+  });
 }
 
 // --- Message handling ---
@@ -130,18 +297,29 @@ async function handleMessage(
         const d = data as Message<'TREE_CREATE'>['data'];
         const result = await createTree(d.name, d.icon, d.visibility);
         notifyUI('TREE_CHANGED', { treeId: result.id });
+        if (d.visibility === 'public') {
+          publishIfPublic(result.id, true);
+        }
         return { ok: true, data: result };
       }
       case 'TREE_RENAME': {
         const d = data as Message<'TREE_RENAME'>['data'];
         await renameTree(d.treeId, d.name);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true };
       }
       case 'TREE_DELETE': {
         const d = data as Message<'TREE_DELETE'>['data'];
         await deleteTree(d.treeId);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        // Stop seeding the deleted tree (fire-and-forget)
+        sendToOffscreen({ type: 'P2P_STOP_SEEDING', data: { treeId: d.treeId } }).catch(() => {});
+        // Republish forest so deleted tree is removed from DHT
+        const identityData = serializeIdentity();
+        if (identityData) {
+          sendToOffscreen({ type: 'P2P_PUBLISH_FOREST', data: { identity: identityData } }).catch(() => {});
+        }
         return { ok: true };
       }
 
@@ -160,6 +338,7 @@ async function handleMessage(
         const d = data as Message<'NODE_CREATE_BRANCH'>['data'];
         const result = await createBranch(d.treeId, d.parentId, d.title);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true, data: result };
       }
       case 'NODE_CREATE_SNIP': {
@@ -172,30 +351,35 @@ async function handleMessage(
           d.note,
         );
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true, data: result };
       }
       case 'NODE_RENAME': {
         const d = data as Message<'NODE_RENAME'>['data'];
         await renameNode(d.treeId, d.nodeId, d.title);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true };
       }
       case 'NODE_DELETE': {
         const d = data as Message<'NODE_DELETE'>['data'];
         await deleteNode(d.treeId, d.nodeId);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true };
       }
       case 'NODE_MOVE': {
         const d = data as Message<'NODE_MOVE'>['data'];
         await moveNode(d.treeId, d.nodeId, d.newParentId, d.index);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true };
       }
       case 'NODE_UPDATE_NOTE': {
         const d = data as Message<'NODE_UPDATE_NOTE'>['data'];
         await updateNodeNote(d.treeId, d.nodeId, d.note);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true };
       }
 
@@ -258,6 +442,8 @@ async function handleMessage(
           d.linkToTreeId,
           d.linkToNodeId,
         );
+        notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        publishIfPublic(d.treeId);
         return { ok: true, data: result };
       }
 
@@ -289,6 +475,9 @@ async function handleMessage(
         const d = data as Message<'TREE_SET_VISIBILITY'>['data'];
         await setTreeVisibility(d.treeId, d.visibility);
         notifyUI('TREE_CHANGED', { treeId: d.treeId });
+        if (d.visibility === 'public') {
+          publishIfPublic(d.treeId, true);
+        }
         return { ok: true };
       }
 
@@ -297,6 +486,10 @@ async function handleMessage(
         const d = data as Message<'P2P_CONNECT'>['data'];
         const result = await sendToOffscreen({ type: 'P2P_CONNECT', data: d });
         if (!result) return { ok: false, error: 'No response from offscreen' };
+        // After connecting, subscribe to all followed users for push updates
+        if (result.ok) {
+          subscribeToFollows();
+        }
         return { ok: result.ok, error: result.error };
       }
       case 'P2P_PUBLISH_TREE': {
@@ -322,7 +515,7 @@ async function handleMessage(
         const d = data as Message<'P2P_RESOLVE_TREE'>['data'];
         const result = await sendToOffscreen({
           type: 'P2P_RESOLVE_TREE',
-          data: { ownerAddress: d.ownerAddress, treeId: d.treeId },
+          data: { ownerAddress: d.ownerAddress, treeId: d.treeId, infoHash: d.infoHash },
         });
         return { ok: result.ok, data: result.data, error: result.error };
       }
@@ -344,13 +537,45 @@ async function handleMessage(
         return { ok: true };
       }
       case 'P2P_SEED_STATUS': {
-        const result = await sendToOffscreen({ type: 'P2P_SEED_STATUS' });
-        return { ok: true, data: { connected: result.connected, seeds: result.seeds } };
+        try {
+          const result = await sendToOffscreen({ type: 'P2P_SEED_STATUS' });
+          if (!result) return { ok: true, data: { connected: false, seeds: [] } };
+          return { ok: true, data: { connected: result.connected ?? false, seeds: result.seeds ?? [] } };
+        } catch {
+          return { ok: true, data: { connected: false, seeds: [] } };
+        }
       }
       case 'P2P_STOP_SEEDING': {
         const d = data as Message<'P2P_STOP_SEEDING'>['data'];
         await sendToOffscreen({ type: 'P2P_STOP_SEEDING', data: { treeId: d.treeId } });
         return { ok: true };
+      }
+      case 'P2P_PUBLISH_NOW': {
+        const d = data as Message<'P2P_PUBLISH_NOW'>['data'];
+        const identityData = serializeIdentity();
+        if (!identityData) return { ok: false, error: 'Identity not unlocked' };
+        const connected = await ensureP2PConnected();
+        if (!connected) return { ok: false, error: 'Cannot connect to relay' };
+        const result = await sendToOffscreen({
+          type: 'P2P_PUBLISH_TREE',
+          data: { treeId: d.treeId, identity: identityData },
+        });
+        if (!result?.ok) return { ok: false, error: result?.error || 'Publish failed' };
+        // Store infohash in TreeMeta for forest
+        const store = getStore();
+        const publishedTree = await store.trees.get(d.treeId);
+        if (publishedTree) {
+          publishedTree.meta.infohash = result.infoHash;
+          await store.trees.update(publishedTree);
+          const { syncForests } = await import('../lib/services/tree-service');
+          await syncForests();
+        }
+        // Publish forest with updated infohash
+        await sendToOffscreen({
+          type: 'P2P_PUBLISH_FOREST',
+          data: { identity: identityData },
+        }).catch((err) => console.error('[background] Forest publish failed:', err));
+        return { ok: true, data: { infoHash: result.infoHash, seq: result.seq } };
       }
 
       // --- Follow operations (Phase 2) ---
@@ -358,7 +583,9 @@ async function handleMessage(
         const d = data as Message<'FOLLOW_ADD'>['data'];
         const result = await addFollow(d.address, d.displayName);
         notifyUI('FOLLOW_CHANGED');
-        // Trigger immediate content check in the background (don't await — let UI respond fast)
+        // Subscribe to this user's forest target for push updates
+        subscribeToUser(d.address);
+        // Trigger immediate content check (don't await — let UI respond fast)
         checkFollowUpdates(sendToOffscreen)
           .then(() => notifyUI('FOLLOW_CHANGED'))
           .catch((err) => console.warn('[background] Initial follow check failed:', err));
@@ -396,6 +623,15 @@ async function handleMessage(
         return { ok: true, data: result };
       }
 
+      // --- Push update from relay (followed user published new content) ---
+      case 'P2P_UPDATE_RECEIVED': {
+        console.log('[background] Push update received — triggering immediate follow check');
+        checkFollowUpdates(sendToOffscreen)
+          .then(() => notifyUI('FOLLOW_CHANGED'))
+          .catch((err) => console.warn('[background] Push-triggered follow check failed:', err));
+        return { ok: true };
+      }
+
       // --- Notifications ---
       case 'TREE_CHANGED':
       case 'CAPTURE_READY': {
@@ -424,13 +660,49 @@ async function reseedPublicTrees(): Promise<void> {
     // Connect to relay first
     await sendToOffscreen({ type: 'P2P_CONNECT', data: {} });
 
-    // Re-seed all public trees via republish
+    // Re-publish all public trees from scratch (active torrents are lost on restart)
+    const store = getStore();
+    const allTrees = await store.trees.list();
+    const publicTrees = allTrees.filter((t) => t.visibility === 'public');
+
+    if (publicTrees.length === 0) {
+      console.log('[background] No public trees to re-seed');
+      return;
+    }
+
+    console.log(`[background] Re-seeding ${publicTrees.length} public tree(s)...`);
+    for (const tree of publicTrees) {
+      try {
+        const result = await sendToOffscreen({
+          type: 'P2P_PUBLISH_TREE',
+          data: { treeId: tree.id, identity: identityData },
+        });
+        if (result?.ok) {
+          // Update infohash in TreeMeta
+          const fullTree = await store.trees.get(tree.id);
+          if (fullTree) {
+            fullTree.meta.infohash = result.infoHash;
+            await store.trees.update(fullTree);
+          }
+          console.log(`[background] Re-seeded tree ${tree.id}: infoHash=${result.infoHash}`);
+        }
+      } catch (err) {
+        console.warn(`[background] Failed to re-seed tree ${tree.id}:`, err);
+      }
+    }
+
+    // Re-sync and publish forest with updated infohashes
+    const { syncForests } = await import('../lib/services/tree-service');
+    await syncForests();
     await sendToOffscreen({
-      type: 'P2P_REPUBLISH_ALL',
+      type: 'P2P_PUBLISH_FOREST',
       data: { identity: identityData },
     });
 
-    console.log('[background] Re-seeded public trees after offscreen restart');
+    // Re-subscribe to follows for push notifications
+    await subscribeToFollows();
+
+    console.log('[background] Re-seeded all public trees after offscreen restart');
   } catch (err) {
     console.warn('[background] Failed to re-seed after restart:', err);
   }
@@ -441,7 +713,7 @@ function startHeartbeat(): void {
   heartbeatInterval = setInterval(async () => {
     try {
       const result = await sendToOffscreen({ type: 'P2P_PING' });
-      if (!result.ok) {
+      if (!result?.ok) {
         console.warn('[background] Offscreen ping failed, recreating...');
         await ensureOffscreen();
         await reseedPublicTrees();
@@ -479,7 +751,7 @@ export default defineBackground(() => {
 
     // Register Phase 2 alarms
     chrome.alarms.create('publish-queue', { periodInMinutes: 1 });
-    chrome.alarms.create('check-follows', { periodInMinutes: 15 });
+    chrome.alarms.create('check-follows', { periodInMinutes: 2 });
     chrome.alarms.create('dht-republish', { periodInMinutes: 30 });
     chrome.alarms.create('cache-cleanup', { periodInMinutes: 360 }); // 6 hours
 
@@ -491,11 +763,12 @@ export default defineBackground(() => {
     try {
       switch (alarm.name) {
         case 'publish-queue':
-          await processPublishQueue();
+          await processPublishQueue(sendToOffscreen);
           break;
 
         case 'check-follows':
           await checkFollowUpdates(sendToOffscreen);
+          notifyUI('FOLLOW_CHANGED');
           break;
 
         case 'dht-republish': {
