@@ -1,4 +1,3 @@
-import { h } from 'preact';
 import { useState, useEffect } from 'preact/hooks';
 import type { TreeId, NodeId, Address } from '@kt/core';
 import { sendMessage } from '../../lib/messages';
@@ -11,6 +10,7 @@ import { SaveSnipDialog } from './components/SaveSnipDialog';
 import { FollowSection } from './components/FollowSection';
 import { FollowDialog } from './components/FollowDialog';
 import { SeedStatus } from './components/SeedStatus';
+import { CachedTreeView } from './components/CachedTreeView';
 
 type Gate = 'loading' | 'setup' | 'unlock' | 'ready';
 
@@ -26,7 +26,7 @@ export function App() {
   const [showFollowDialog, setShowFollowDialog] = useState(false);
   const [myAddress, setMyAddress] = useState<string | null>(null);
 
-  useEffect(() => {
+  function checkIdentity() {
     sendMessage('IDENTITY_STATUS', {}).then((status) => {
       if (!status.isSetUp) setGate('setup');
       else if (!status.isUnlocked) setGate('unlock');
@@ -37,6 +37,10 @@ export function App() {
     }).catch(() => {
       setGate('setup');
     });
+  }
+
+  useEffect(() => {
+    checkIdentity();
   }, []);
 
   // Listen for CAPTURE_READY from background
@@ -73,11 +77,11 @@ export function App() {
   }
 
   if (gate === 'setup') {
-    return <SetupScreen onComplete={() => setGate('ready')} />;
+    return <SetupScreen onComplete={() => checkIdentity()} />;
   }
 
   if (gate === 'unlock') {
-    return <UnlockScreen onUnlocked={() => setGate('ready')} />;
+    return <UnlockScreen onUnlocked={() => checkIdentity()} />;
   }
 
   // SaveSnipDialog overlays on top of current view
@@ -100,6 +104,20 @@ export function App() {
       onCancel={() => setShowFollowDialog(false)}
     />
   ) : null;
+
+  if (view.type === 'cached-tree') {
+    return (
+      <div style="height: 100%; display: flex; flex-direction: column;">
+        <CachedTreeView
+          ownerAddress={view.ownerAddress}
+          treeId={view.treeId}
+          onBack={() => setView({ type: 'tree' })}
+        />
+        {saveDialog}
+        {followDialog}
+      </div>
+    );
+  }
 
   if (view.type === 'node') {
     return (
