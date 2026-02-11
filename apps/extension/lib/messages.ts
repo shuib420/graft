@@ -9,12 +9,30 @@ import type {
   SearchResult,
   CrossLink,
   TextRange,
+  Address,
+  Follow,
+  CachedTree,
 } from '@kt/core';
 import type { CaptureResult, CaptureContext } from '../lib/capture/types';
 
 export interface CaptureReadyData {
   captureResult: CaptureResult;
   snipData: SnipData;
+}
+
+// --- Shared types for P2P ---
+
+export interface SeedingInfo {
+  treeId: string;
+  infoHash: string;
+  uploaded: number;
+  numPeers: number;
+}
+
+export interface ResolveResult {
+  tree: Tree;
+  infoHash: string;
+  seq: number;
 }
 
 // --- Message Types ---
@@ -56,7 +74,26 @@ export type MessageType =
   | 'CROSSLINKS_FOR_NODE'
   // Notifications
   | 'TREE_CHANGED'
-  | 'SHOW_TOAST';
+  | 'SHOW_TOAST'
+  // Phase 2: P2P
+  | 'P2P_CONNECT'
+  | 'P2P_PUBLISH_TREE'
+  | 'P2P_PUBLISH_FOREST'
+  | 'P2P_RESOLVE_TREE'
+  | 'P2P_RESOLVE_FOREST'
+  | 'P2P_REPUBLISH_ALL'
+  | 'P2P_SEED_STATUS'
+  | 'P2P_STOP_SEEDING'
+  // Phase 2: Follows
+  | 'FOLLOW_ADD'
+  | 'FOLLOW_REMOVE'
+  | 'FOLLOW_LIST'
+  | 'FOLLOW_CHECK_UPDATES'
+  // Phase 2: Tree visibility
+  | 'TREE_SET_VISIBILITY'
+  // Phase 2: Cached trees
+  | 'CACHED_TREE_GET'
+  | 'CACHED_TREES_LIST';
 
 // --- Request/Response Map ---
 
@@ -105,7 +142,7 @@ export interface MessageMap {
   };
   IDENTITY_STATUS: {
     req: Record<string, never>;
-    res: { isSetUp: boolean; isUnlocked: boolean };
+    res: { isSetUp: boolean; isUnlocked: boolean; address?: string };
   };
   IDENTITY_SETUP: {
     req: { passphrase: string };
@@ -162,6 +199,47 @@ export interface MessageMap {
   GET_CONTEXT: { req: Record<string, never>; res: CaptureContext };
   TREE_CHANGED: { req: { treeId: TreeId }; res: void };
   SHOW_TOAST: { req: { title: string; error?: boolean }; res: void };
+
+  // Phase 2: P2P
+  P2P_CONNECT: { req: { relays?: string[] }; res: void };
+  P2P_PUBLISH_TREE: { req: { treeId: TreeId }; res: { infoHash: string; seq: number } };
+  P2P_PUBLISH_FOREST: { req: Record<string, never>; res: { infoHash: string; seq: number } };
+  P2P_RESOLVE_TREE: {
+    req: { ownerAddress: Address; treeId: TreeId };
+    res: ResolveResult | null;
+  };
+  P2P_RESOLVE_FOREST: {
+    req: { ownerAddress: Address };
+    res: { forest: import('@kt/core').Forest; seq: number } | null;
+  };
+  P2P_REPUBLISH_ALL: { req: Record<string, never>; res: void };
+  P2P_SEED_STATUS: {
+    req: Record<string, never>;
+    res: { connected: boolean; seeds: SeedingInfo[] };
+  };
+  P2P_STOP_SEEDING: { req: { treeId: TreeId }; res: void };
+
+  // Phase 2: Follows
+  FOLLOW_ADD: { req: { address: Address; displayName?: string }; res: Follow };
+  FOLLOW_REMOVE: { req: { address: Address }; res: void };
+  FOLLOW_LIST: { req: Record<string, never>; res: Follow[] };
+  FOLLOW_CHECK_UPDATES: { req: Record<string, never>; res: void };
+
+  // Phase 2: Tree visibility
+  TREE_SET_VISIBILITY: {
+    req: { treeId: TreeId; visibility: TreeVisibility };
+    res: void;
+  };
+
+  // Phase 2: Cached trees
+  CACHED_TREE_GET: {
+    req: { ownerAddress: Address; treeId: TreeId };
+    res: { meta: CachedTree; tree: Tree } | null;
+  };
+  CACHED_TREES_LIST: {
+    req: { ownerAddress?: Address };
+    res: CachedTree[];
+  };
 }
 
 // --- Wire format ---

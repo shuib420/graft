@@ -1,6 +1,6 @@
 import { h } from 'preact';
 import { useState, useEffect } from 'preact/hooks';
-import type { TreeId, NodeId } from '@kt/core';
+import type { TreeId, NodeId, Address } from '@kt/core';
 import { sendMessage } from '../../lib/messages';
 import type { CaptureReadyData } from '../../lib/messages';
 import { TreeList } from './components/TreeList';
@@ -8,23 +8,32 @@ import { NodeDetail } from './components/NodeDetail';
 import { SetupScreen } from './components/SetupScreen';
 import { UnlockScreen } from './components/UnlockScreen';
 import { SaveSnipDialog } from './components/SaveSnipDialog';
+import { FollowSection } from './components/FollowSection';
+import { FollowDialog } from './components/FollowDialog';
+import { SeedStatus } from './components/SeedStatus';
 
 type Gate = 'loading' | 'setup' | 'unlock' | 'ready';
 
 type View =
   | { type: 'tree' }
-  | { type: 'node'; treeId: TreeId; nodeId: NodeId };
+  | { type: 'node'; treeId: TreeId; nodeId: NodeId }
+  | { type: 'cached-tree'; ownerAddress: Address; treeId: TreeId };
 
 export function App() {
   const [gate, setGate] = useState<Gate>('loading');
   const [view, setView] = useState<View>({ type: 'tree' });
   const [captureData, setCaptureData] = useState<CaptureReadyData | null>(null);
+  const [showFollowDialog, setShowFollowDialog] = useState(false);
+  const [myAddress, setMyAddress] = useState<string | null>(null);
 
   useEffect(() => {
     sendMessage('IDENTITY_STATUS', {}).then((status) => {
       if (!status.isSetUp) setGate('setup');
       else if (!status.isUnlocked) setGate('unlock');
-      else setGate('ready');
+      else {
+        setGate('ready');
+        if (status.address) setMyAddress(status.address);
+      }
     }).catch(() => {
       setGate('setup');
     });
@@ -43,6 +52,15 @@ export function App() {
       browser.runtime.onMessage.removeListener(onMessage);
     };
   }, []);
+
+  // Connect to P2P relay on unlock
+  useEffect(() => {
+    if (gate === 'ready') {
+      sendMessage('P2P_CONNECT', {}).catch((err) => {
+        console.warn('[sidepanel] P2P connect failed (relay may not be running):', err);
+      });
+    }
+  }, [gate]);
 
   if (gate === 'loading') {
     return (
@@ -69,10 +87,17 @@ export function App() {
       snipData={captureData.snipData}
       onSaved={() => {
         setCaptureData(null);
-        // Force tree list refresh by switching to tree view
         setView({ type: 'tree' });
       }}
       onCancel={() => setCaptureData(null)}
+    />
+  ) : null;
+
+  // Follow dialog overlay
+  const followDialog = showFollowDialog ? (
+    <FollowDialog
+      onFollowed={() => setShowFollowDialog(false)}
+      onCancel={() => setShowFollowDialog(false)}
     />
   ) : null;
 
@@ -88,18 +113,29 @@ export function App() {
           }
         />
         {saveDialog}
+        {followDialog}
       </div>
     );
   }
 
   return (
     <div style="height: 100%; display: flex; flex-direction: column;">
-      <TreeList
-        onSelectNode={(treeId, nodeId) =>
-          setView({ type: 'node', treeId, nodeId })
-        }
-      />
+      <div style="flex: 1; overflow-y: auto; display: flex; flex-direction: column;">
+        <TreeList
+          onSelectNode={(treeId, nodeId) =>
+            setView({ type: 'node', treeId, nodeId })
+          }
+        />
+        <FollowSection
+          onShowFollowDialog={() => setShowFollowDialog(true)}
+          onSelectCachedTree={(ownerAddress, treeId) =>
+            setView({ type: 'cached-tree', ownerAddress, treeId })
+          }
+        />
+      </div>
+      <SeedStatus address={myAddress} />
       {saveDialog}
+      {followDialog}
     </div>
   );
 }

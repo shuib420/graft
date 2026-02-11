@@ -341,11 +341,19 @@ export function TreeList({ onSelectNode }: TreeListProps) {
           <span class="tree-item-label branch">
             {tree.name}
           </span>
-          {tree.visibility === 'private' && (
-            <span class="tree-item-meta" title="Private">
-              {'\u{1F512}'}
-            </span>
-          )}
+          <button
+            class="btn btn-icon visibility-toggle"
+            title={tree.visibility === 'public' ? 'Public (click to make private)' : 'Private (click to make public)'}
+            onClick={(e: Event) => {
+              e.stopPropagation();
+              const newVis = tree.visibility === 'public' ? 'private' : 'public';
+              sendMessage('TREE_SET_VISIBILITY', { treeId: tree.id, visibility: newVis })
+                .then(() => loadTrees())
+                .catch((err) => console.error('Failed to set visibility:', err));
+            }}
+          >
+            {tree.visibility === 'public' ? '\u{1F310}' : '\u{1F512}'}
+          </button>
           <span class="tree-item-badge">
             {tree.snipCount}
           </span>

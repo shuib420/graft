@@ -1,0 +1,346 @@
+// TorrentManager — WebTorrent lifecycle + DHT publishing orchestration.
+// Seeds local trees as torrents and resolves remote trees from the DHT.
+
+import WebTorrent from 'webtorrent';
+import type { IResolver, Identity, Tree, Forest } from '@kt/core';
+import {
+  signDHTValue,
+  verifyDHTValue,
+  computeTarget,
+  encode,
+  bytesToHex,
+  hexToBytes,
+} from '@kt/core';
+import { TreePackager } from './tree-packager';
+
+const TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
+  'wss://tracker.files.fm:7073/announce',
+];
+
+export interface SeedingInfo {
+  treeId: string;
+  infoHash: string;
+  uploaded: number;
+  numPeers: number;
+}
+
+export interface ResolveResult {
+  tree: Tree;
+  infoHash: string;
+  seq: number;
+}
+
+type BlobGetter = (hash: string) => Promise<{ data: Uint8Array; mimeType: string } | null>;
+type SeqGetter = (key: string) => Promise<number>;
+type SeqIncrementer = (key: string) => Promise<number>;
+
+export class TorrentManager {
+  private client: InstanceType<typeof WebTorrent>;
+  private resolver: IResolver;
+  private packager = new TreePackager();
+  // Map of treeId (or '__forest__') → active torrent
+  private activeTorrents = new Map<string, any>();
+
+  constructor(resolver: IResolver) {
+    this.resolver = resolver;
+    this.client = new WebTorrent({
+      dht: false,
+      lsd: false,
+      utp: false,
+    } as any);
+
+    this.client.on('error', (err: Error) => {
+      console.error('[torrent-manager] WebTorrent error:', err.message);
+    });
+  }
+
+  /**
+   * Package, seed, and publish a tree to the DHT.
+   */
+  async publishTree(
+    tree: Tree,
+    identity: Identity,
+    blobGetter: BlobGetter,
+    getSeq: SeqGetter,
+    incrementSeq: SeqIncrementer,
+  ): Promise<{ infoHash: string; seq: number }> {
+    // 1. Package tree into files
+    const { files, pieceLength } = await this.packager.packageTree(tree, blobGetter);
+
+    // 2. Destroy old torrent for this tree if exists
+    const oldTorrent = this.activeTorrents.get(tree.id);
+    if (oldTorrent) {
+      oldTorrent.destroy();
+      this.activeTorrents.delete(tree.id);
+    }
+
+    // 3. Seed files as torrent
+    const torrent = await new Promise<any>((resolve, reject) => {
+      this.client.seed(files as any, {
+        announce: TRACKERS,
+        pieceLength,
+      } as any, (t: any) => {
+        resolve(t);
+      });
+      // Timeout after 30s
+      setTimeout(() => reject(new Error('Torrent seed timed out')), 30_000);
+    });
+
+    this.activeTorrents.set(tree.id, torrent);
+
+    // 4. Sign and publish to DHT
+    const seq = await incrementSeq(tree.id);
+    const infoHashBytes = hexToBytes(torrent.infoHash);
+    const salt = encode(tree.id);
+
+    const sig = signDHTValue(
+      identity.signingSecretKey,
+      seq,
+      infoHashBytes,
+      salt,
+    );
+
+    await this.resolver.put({
+      k: identity.signingPublicKey,
+      v: infoHashBytes,
+      seq,
+      sig,
+      salt,
+    });
+
+    console.log(`[torrent-manager] Published tree ${tree.id} seq=${seq} infoHash=${torrent.infoHash}`);
+    return { infoHash: torrent.infoHash, seq };
+  }
+
+  /**
+   * Package, seed, and publish the forest manifest to the DHT.
+   */
+  async publishForest(
+    forest: Forest,
+    identity: Identity,
+    getSeq: SeqGetter,
+    incrementSeq: SeqIncrementer,
+  ): Promise<{ infoHash: string; seq: number }> {
+    const { files, pieceLength } = this.packager.packageForest(forest);
+
+    // Destroy old forest torrent
+    const oldTorrent = this.activeTorrents.get('__forest__');
+    if (oldTorrent) {
+      oldTorrent.destroy();
+      this.activeTorrents.delete('__forest__');
+    }
+
+    const torrent = await new Promise<any>((resolve, reject) => {
+      this.client.seed(files as any, {
+        announce: TRACKERS,
+        pieceLength,
+      } as any, (t: any) => {
+        resolve(t);
+      });
+      setTimeout(() => reject(new Error('Forest torrent seed timed out')), 30_000);
+    });
+
+    this.activeTorrents.set('__forest__', torrent);
+
+    const seq = await incrementSeq('__forest__');
+    const infoHashBytes = hexToBytes(torrent.infoHash);
+
+    const sig = signDHTValue(
+      identity.signingSecretKey,
+      seq,
+      infoHashBytes,
+      // No salt for forest (root entry)
+    );
+
+    await this.resolver.put({
+      k: identity.signingPublicKey,
+      v: infoHashBytes,
+      seq,
+      sig,
+    });
+
+    console.log(`[torrent-manager] Published forest seq=${seq} infoHash=${torrent.infoHash}`);
+    return { infoHash: torrent.infoHash, seq };
+  }
+
+  /**
+   * Resolve a tree from the DHT by owner's public key and treeId.
+   */
+  async resolveTree(
+    ownerPubKeyHex: string,
+    treeId: string,
+  ): Promise<ResolveResult | null> {
+    const ownerPubKey = hexToBytes(ownerPubKeyHex);
+    const salt = encode(treeId);
+    const target = computeTarget(ownerPubKey, salt);
+
+    const entry = await this.resolver.get(target);
+    if (!entry) return null;
+
+    // Verify signature
+    if (!verifyDHTValue(entry.k, entry.sig, entry.seq, entry.v, entry.salt)) {
+      console.warn('[torrent-manager] Invalid DHT signature for tree', treeId);
+      return null;
+    }
+
+    const infoHash = bytesToHex(entry.v);
+
+    // Download torrent
+    const torrent = await new Promise<any>((resolve, reject) => {
+      this.client.add(infoHash, { announce: TRACKERS } as any, (t: any) => {
+        resolve(t);
+      });
+      setTimeout(() => reject(new Error('Torrent download timed out')), 60_000);
+    });
+
+    // Find and parse tree.json
+    const treeFile = torrent.files.find(
+      (f: any) => f.name === 'tree.json' || f.path.endsWith('/tree.json'),
+    );
+    if (!treeFile) {
+      torrent.destroy();
+      return null;
+    }
+
+    const treeData = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const stream = treeFile.createReadStream();
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+      stream.on('error', reject);
+    });
+
+    const tree: Tree = JSON.parse(treeData);
+
+    // Clean up torrent after reading
+    torrent.destroy();
+
+    return { tree, infoHash, seq: entry.seq };
+  }
+
+  /**
+   * Resolve a forest manifest from the DHT by owner's public key.
+   */
+  async resolveForest(ownerPubKeyHex: string): Promise<{ forest: Forest; seq: number } | null> {
+    const ownerPubKey = hexToBytes(ownerPubKeyHex);
+    const target = computeTarget(ownerPubKey);
+
+    const entry = await this.resolver.get(target);
+    if (!entry) return null;
+
+    if (!verifyDHTValue(entry.k, entry.sig, entry.seq, entry.v)) {
+      console.warn('[torrent-manager] Invalid DHT signature for forest');
+      return null;
+    }
+
+    const infoHash = bytesToHex(entry.v);
+
+    const torrent = await new Promise<any>((resolve, reject) => {
+      this.client.add(infoHash, { announce: TRACKERS } as any, (t: any) => {
+        resolve(t);
+      });
+      setTimeout(() => reject(new Error('Forest torrent download timed out')), 60_000);
+    });
+
+    const forestFile = torrent.files.find(
+      (f: any) => f.name === 'forest.json' || f.path.endsWith('forest.json'),
+    );
+    if (!forestFile) {
+      torrent.destroy();
+      return null;
+    }
+
+    const forestData = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const stream = forestFile.createReadStream();
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+      stream.on('error', reject);
+    });
+
+    const forest: Forest = JSON.parse(forestData);
+    torrent.destroy();
+
+    return { forest, seq: entry.seq };
+  }
+
+  /**
+   * Re-publish all active entries to keep them alive in the DHT.
+   * Uses same seq number (just re-signs and re-puts).
+   */
+  async republishAll(
+    identity: Identity,
+    getSeq: SeqGetter,
+  ): Promise<void> {
+    for (const [key, torrent] of this.activeTorrents) {
+      try {
+        const seq = await getSeq(key);
+        if (seq === 0) continue; // Never published
+
+        const infoHashBytes = hexToBytes(torrent.infoHash);
+        const salt = key === '__forest__' ? undefined : encode(key);
+
+        const sig = signDHTValue(
+          identity.signingSecretKey,
+          seq,
+          infoHashBytes,
+          salt,
+        );
+
+        await this.resolver.put({
+          k: identity.signingPublicKey,
+          v: infoHashBytes,
+          seq,
+          sig,
+          salt,
+        });
+
+        console.log(`[torrent-manager] Republished ${key} seq=${seq}`);
+      } catch (err) {
+        console.error(`[torrent-manager] Failed to republish ${key}:`, err);
+      }
+    }
+  }
+
+  /**
+   * Get seeding status for all active torrents.
+   */
+  getStatus(): SeedingInfo[] {
+    const result: SeedingInfo[] = [];
+    for (const [treeId, torrent] of this.activeTorrents) {
+      result.push({
+        treeId,
+        infoHash: torrent.infoHash,
+        uploaded: torrent.uploaded ?? 0,
+        numPeers: torrent.numPeers ?? 0,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Stop seeding a specific tree.
+   */
+  stopSeeding(treeId: string): void {
+    const torrent = this.activeTorrents.get(treeId);
+    if (torrent) {
+      torrent.destroy();
+      this.activeTorrents.delete(treeId);
+      console.log(`[torrent-manager] Stopped seeding ${treeId}`);
+    }
+  }
+
+  /**
+   * Destroy all torrents and the WebTorrent client.
+   */
+  destroy(): void {
+    for (const [, torrent] of this.activeTorrents) {
+      torrent.destroy();
+    }
+    this.activeTorrents.clear();
+    this.client.destroy();
+    console.log('[torrent-manager] Destroyed');
+  }
+}

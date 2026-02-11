@@ -1,118 +1,195 @@
-import WebTorrent from 'webtorrent';
+// Offscreen document — P2P engine for WebTorrent + DHT relay.
+// Shares IndexedDB with background/sidepanel (same origin), so blob reads are direct.
 
-let client: InstanceType<typeof WebTorrent> | null = null;
+import { WebSocketResolver } from './dht-bridge';
+import { TorrentManager } from './torrent-manager';
+import type { SeedingInfo } from './torrent-manager';
+import { getStore } from '../../lib/storage';
+import type { Identity, Tree, Forest } from '@kt/core';
+import { hexToBytes } from '@kt/core';
 
-function getClient(): InstanceType<typeof WebTorrent> {
-  if (!client) {
-    client = new WebTorrent({ dht: false, lsd: false, utp: false });
-    console.log('[offscreen] WebTorrent client created');
+let resolver: WebSocketResolver | null = null;
+let torrentManager: TorrentManager | null = null;
 
-    client.on('error', (err: Error) => {
-      console.error('[offscreen] WebTorrent error:', err.message);
-      sendToBackground({ type: 'TORRENT_ERROR', error: err.message });
-    });
-  }
-  return client;
+// Seq number storage (uses ISeqStore from shared Dexie)
+async function getSeq(key: string): Promise<number> {
+  const store = getStore();
+  return store.seq.get(key);
 }
 
-// Listen for commands from service worker
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  console.log('[offscreen] received message:', message.type);
+async function incrementSeq(key: string): Promise<number> {
+  const store = getStore();
+  return store.seq.increment(key);
+}
 
-  switch (message.type) {
-    case 'SEED_TEST': {
-      seedTestFile();
-      sendResponse({ ok: true });
-      return false;
-    }
-    case 'GET_STATUS': {
-      sendResponse(getStatus());
-      return false;
-    }
-    case 'DESTROY': {
-      destroy();
-      sendResponse({ ok: true });
-      return false;
-    }
-    default:
-      return false;
+// Blob getter — reads directly from shared IndexedDB
+async function blobGetter(hash: string): Promise<{ data: Uint8Array; mimeType: string } | null> {
+  const store = getStore();
+  return store.blobs.get(hash);
+}
+
+// Listen for commands from service worker.
+// IMPORTANT: Only handle messages with _target === 'offscreen'.
+// Without this filter, runtime.sendMessage broadcasts to ALL extension contexts,
+// so messages from the sidepanel (meant for background) would also arrive here
+// and the offscreen would race with the background to respond.
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message._target !== 'offscreen') {
+    // Not for us — let the background handler respond
+    return false;
   }
+  handleMessage(message)
+    .then(sendResponse)
+    .catch((err) => {
+      console.error('[offscreen] Error handling message:', message.type, err);
+      sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    });
+  return true; // Keep channel open for async response
 });
 
-function seedTestFile() {
-  const wt = getClient();
-  const testContent = `Graft spike test - ${new Date().toISOString()}\nThis file is being seeded via WebTorrent from a Chrome MV3 offscreen document.`;
-  const buf = new TextEncoder().encode(testContent);
-  const file = new File([buf], 'graft-spike-test.txt', { type: 'text/plain' });
-
-  wt.seed(file as any, { announce: ['wss://tracker.openwebtorrent.com', 'wss://tracker.btorrent.xyz', 'wss://tracker.files.fm:7073/announce'] }, (torrent) => {
-    console.log('[offscreen] Seeding:', torrent.magnetURI);
-
-    // Log tracker events
-    torrent.on('warning', (err: Error) => console.warn('[offscreen] torrent warning:', err.message));
-    torrent.on('error', (err: Error) => console.error('[offscreen] torrent error:', err.message));
-    torrent.on('wire', (wire: any) => console.log('[offscreen] new peer connected:', wire.peerId));
-    torrent.on('upload', (bytes: number) => console.log('[offscreen] uploaded', bytes, 'bytes'));
-
-    // Log tracker-specific events
-    const disc = (torrent as any).discovery;
-    if (disc?.tracker) {
-      disc.tracker.on('peer', (addr: string) => console.log('[offscreen] tracker found peer:', addr));
-      disc.tracker.on('warning', (err: Error) => console.warn('[offscreen] tracker warning:', err.message));
-      disc.tracker.on('error', (err: Error) => console.error('[offscreen] tracker error:', err.message));
-      disc.tracker.on('update', (data: any) => console.log('[offscreen] tracker update:', JSON.stringify(data)));
-    } else {
-      console.warn('[offscreen] No tracker discovery available');
+async function handleMessage(message: { type: string; data?: any }): Promise<any> {
+  switch (message.type) {
+    case 'P2P_CONNECT': {
+      const relays = message.data?.relays as string[] | undefined;
+      resolver = new WebSocketResolver(relays);
+      await resolver.connect();
+      torrentManager = new TorrentManager(resolver);
+      return { ok: true };
     }
 
-    sendToBackground({
-      type: 'SEEDING',
-      magnetURI: torrent.magnetURI,
-      infoHash: torrent.infoHash,
-    });
-
-    // Report stats periodically
-    const interval = setInterval(() => {
-      if (torrent.destroyed) {
-        clearInterval(interval);
-        return;
+    case 'P2P_PUBLISH_TREE': {
+      if (!torrentManager || !resolver?.isConnected()) {
+        return { ok: false, error: 'Not connected to relay' };
       }
-      sendToBackground({
-        type: 'STATS',
-        infoHash: torrent.infoHash,
-        uploaded: torrent.uploaded,
-        numPeers: torrent.numPeers,
-        ratio: torrent.ratio,
-      });
-    }, 5000);
-  });
+      const { treeId, identity: identityData } = message.data;
+      const identity = deserializeIdentity(identityData);
+
+      // Read tree directly from shared IndexedDB
+      const store = getStore();
+      const tree = await store.trees.get(treeId);
+      if (!tree) {
+        return { ok: false, error: `Tree ${treeId} not found` };
+      }
+
+      // Also load all nodes into the tree.nodes map for packaging
+      const nodes = await store.nodes.getByTree(treeId);
+      for (const node of nodes) {
+        tree.nodes[node.id] = node;
+      }
+
+      const result = await torrentManager.publishTree(
+        tree,
+        identity,
+        blobGetter,
+        getSeq,
+        incrementSeq,
+      );
+      return { ok: true, ...result };
+    }
+
+    case 'P2P_PUBLISH_FOREST': {
+      if (!torrentManager || !resolver?.isConnected()) {
+        return { ok: false, error: 'Not connected to relay' };
+      }
+      const { identity: identityData } = message.data;
+      const identity = deserializeIdentity(identityData);
+
+      // Read forest directly from shared IndexedDB
+      const store = getStore();
+      const forest = await store.forest.get();
+      if (!forest) {
+        return { ok: false, error: 'No forest found' };
+      }
+
+      const result = await torrentManager.publishForest(
+        forest,
+        identity,
+        getSeq,
+        incrementSeq,
+      );
+      return { ok: true, ...result };
+    }
+
+    case 'P2P_RESOLVE_TREE': {
+      if (!torrentManager || !resolver?.isConnected()) {
+        return { ok: false, error: 'Not connected to relay' };
+      }
+      const { ownerAddress, treeId } = message.data;
+      const result = await torrentManager.resolveTree(ownerAddress, treeId);
+      return { ok: true, data: result };
+    }
+
+    case 'P2P_RESOLVE_FOREST': {
+      if (!torrentManager || !resolver?.isConnected()) {
+        return { ok: false, error: 'Not connected to relay' };
+      }
+      const { ownerAddress } = message.data;
+      const result = await torrentManager.resolveForest(ownerAddress);
+      return { ok: true, data: result };
+    }
+
+    case 'P2P_REPUBLISH_ALL': {
+      if (!torrentManager || !resolver?.isConnected()) {
+        return { ok: true }; // Silently skip if not connected
+      }
+      const { identity: identityData } = message.data;
+      const identity = deserializeIdentity(identityData);
+      await torrentManager.republishAll(identity, getSeq);
+      return { ok: true };
+    }
+
+    case 'P2P_SEED_STATUS': {
+      const status: SeedingInfo[] = torrentManager?.getStatus() ?? [];
+      return {
+        ok: true,
+        connected: resolver?.isConnected() ?? false,
+        seeds: status,
+      };
+    }
+
+    case 'P2P_STOP_SEEDING': {
+      const { treeId } = message.data;
+      torrentManager?.stopSeeding(treeId);
+      return { ok: true };
+    }
+
+    case 'P2P_DESTROY': {
+      torrentManager?.destroy();
+      torrentManager = null;
+      await resolver?.disconnect();
+      resolver = null;
+      return { ok: true };
+    }
+
+    case 'P2P_PING': {
+      return {
+        ok: true,
+        connected: resolver?.isConnected() ?? false,
+        seeding: torrentManager?.getStatus().length ?? 0,
+      };
+    }
+
+    default:
+      return { ok: false, error: `Unknown message type: ${message.type}` };
+  }
 }
 
-function getStatus() {
-  if (!client) return { running: false, torrents: [] };
+/**
+ * Deserialize identity from message data (hex strings → Uint8Arrays).
+ */
+function deserializeIdentity(data: {
+  signingPublicKey: string;
+  signingSecretKey: string;
+}): Identity {
   return {
-    running: true,
-    torrents: client.torrents.map((t) => ({
-      infoHash: t.infoHash,
-      magnetURI: t.magnetURI,
-      uploaded: t.uploaded,
-      numPeers: t.numPeers,
-    })),
+    signingPublicKey: hexToBytes(data.signingPublicKey),
+    signingSecretKey: hexToBytes(data.signingSecretKey),
   };
 }
 
-function destroy() {
-  if (client) {
-    client.destroy();
-    client = null;
-    console.log('[offscreen] WebTorrent client destroyed');
-  }
-}
+// Keep offscreen document alive
+setInterval(() => {
+  // Heartbeat: no-op to prevent garbage collection of the offscreen document
+}, 20_000);
 
-function sendToBackground(msg: Record<string, unknown>) {
-  chrome.runtime.sendMessage(msg).catch(() => {
-    // Background may not be listening, ignore
-  });
-}
-
-console.log('[offscreen] Offscreen document loaded, waiting for commands');
+console.log('[offscreen] P2P engine loaded, waiting for commands');

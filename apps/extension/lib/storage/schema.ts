@@ -118,6 +118,13 @@ export interface SeedScoreRow {
   data: string; // JSON-serialized SeedScore
 }
 
+// Phase 2: Seq numbers (for BEP 44 monotonic sequences)
+
+export interface SeqNumberRow {
+  key: string; // PK — treeId or '__forest__'
+  seq: number;
+}
+
 // --- Database ---
 
 export class GraftDB extends Dexie {
@@ -144,6 +151,9 @@ export class GraftDB extends Dexie {
   // Phase 6: Proof-of-Seed
   seedAttestations!: EntityTable<SeedAttestationRow, 'id'>;
   seedScores!: EntityTable<SeedScoreRow, 'address'>;
+
+  // Phase 2: Seq numbers
+  seqNumbers!: EntityTable<SeqNumberRow, 'key'>;
 
   constructor() {
     super('graft');
@@ -172,6 +182,11 @@ export class GraftDB extends Dexie {
       // Phase 6: Proof-of-Seed
       seedAttestations: 'id, address, infohash, verified',
       seedScores: 'address',
+    });
+
+    // Phase 2: Add seqNumbers table
+    this.version(2).stores({
+      seqNumbers: 'key',
     });
   }
 }

@@ -1,5 +1,6 @@
 import nacl from 'tweetnacl';
 import { argon2id } from '@noble/hashes/argon2';
+import { benEncode } from './bencode.js';
 
 /**
  * Encrypt data with a symmetric key (XSalsa20-Poly1305).
@@ -95,4 +96,76 @@ export function kdf(passphrase: string, salt: Uint8Array): Uint8Array {
   // m: 4096 (4MB) — browser-safe. Native apps can use 65536 (64MB).
   // t: 3 iterations still provides strong brute-force resistance.
   return argon2id(encode(passphrase), salt, { t: 3, m: 4096, p: 1, dkLen: 32 });
+}
+
+/**
+ * Concatenate multiple Uint8Arrays into one.
+ */
+export function concatBytes(...arrays: Uint8Array[]): Uint8Array {
+  const total = arrays.reduce((sum, a) => sum + a.length, 0);
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    result.set(a, offset);
+    offset += a.length;
+  }
+  return result;
+}
+
+/**
+ * Build the BEP 44 signing buffer and sign with ed25519.
+ *
+ * The buffer is: `4:salt${salt.length}:${salt}3:seqi${seq}e1:v${v.length}:${v}`
+ * (Without salt part if salt is absent.)
+ * See BEP 44: https://www.bittorrent.org/beps/bep_0044.html
+ */
+export function signDHTValue(
+  secretKey: Uint8Array,
+  seq: number,
+  v: Uint8Array,
+  salt?: Uint8Array,
+): Uint8Array {
+  const buf = buildBEP44Buffer(seq, v, salt);
+  return nacl.sign.detached(buf, secretKey);
+}
+
+/**
+ * Verify a BEP 44 mutable item signature.
+ */
+export function verifyDHTValue(
+  publicKey: Uint8Array,
+  sig: Uint8Array,
+  seq: number,
+  v: Uint8Array,
+  salt?: Uint8Array,
+): boolean {
+  const buf = buildBEP44Buffer(seq, v, salt);
+  return nacl.sign.detached.verify(buf, sig, publicKey);
+}
+
+/**
+ * Build the buffer that BEP 44 signs over.
+ * Format: [4:salt{len}:{salt}]3:seqi{seq}e1:v{len}:{v}
+ */
+function buildBEP44Buffer(seq: number, v: Uint8Array, salt?: Uint8Array): Uint8Array {
+  // Build using bencode primitives to match the spec exactly.
+  // The signing buffer is the concatenation of bencoded key-value pairs
+  // (sorted by key): salt, seq, v — but only the "inner" parts.
+  const parts: Uint8Array[] = [];
+
+  if (salt && salt.length > 0) {
+    // "4:salt" + bencode(salt as bytes)
+    parts.push(encode('4:salt'));
+    parts.push(benEncode(salt));
+  }
+
+  // "3:seq" + bencode(seq as int)
+  parts.push(encode('3:seq'));
+  parts.push(benEncode(seq));
+
+  // "1:v" + bencode(v as bytes)
+  parts.push(encode('1:v'));
+  parts.push(benEncode(v));
+
+  return concatBytes(...parts);
 }

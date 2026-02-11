@@ -10,7 +10,7 @@ export default defineConfig({
   manifest: {
     name: 'Graft',
     description: 'Capture, organize, and share web knowledge — no servers required.',
-    permissions: ['sidePanel', 'activeTab', 'storage', 'contextMenus', 'offscreen'],
+    permissions: ['sidePanel', 'activeTab', 'storage', 'contextMenus', 'offscreen', 'alarms'],
   },
   vite: () => ({
     plugins: [

@@ -18,7 +18,8 @@
     "ed2curve": "^0.3.0",
     "@scure/bip39": "^1.4.0",
     "nanoid": "^5.0.9",
-    "@noble/hashes": "^1.7.1"
+    "@noble/hashes": "^1.7.1",
+    "bencode": "^4.0.0"
   },
   "devDependencies": {
     "typescript": "^5.7.0",

@@ -127,6 +127,15 @@ export interface IDownloadQueueStore {
   remove(id: string): Promise<void>;
 }
 
+// ─── Phase 2: Seq Numbers ───────────────────────────────────────
+
+export interface ISeqStore {
+  /** Get current sequence number for a key (returns 0 if not found). */
+  get(key: string): Promise<number>;
+  /** Atomically increment and return the new sequence number. */
+  increment(key: string): Promise<number>;
+}
+
 // ─── Phase 6: Proof-of-Seed ─────────────────────────────────────
 
 export interface ISeedStore {
@@ -152,6 +161,7 @@ export interface IStore {
   follows: IFollowStore;
   cache: ICacheStore;
   publishQueue: IPublishQueueStore;
+  seq: ISeqStore;
 
   // Phase 3: Intelligence
   llmQueue: ILLMQueueStore;

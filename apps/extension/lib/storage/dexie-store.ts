@@ -12,6 +12,7 @@ import type {
   ILLMQueueStore,
   ICorrectionStore,
   IDownloadQueueStore,
+  ISeqStore,
   ISeedStore,
   SearchResult,
   Forest,
@@ -563,6 +564,24 @@ class DexieSeedStore implements ISeedStore {
   }
 }
 
+// ─── Phase 2: Seq Numbers ───────────────────────────────────────
+
+class DexieSeqStore implements ISeqStore {
+  constructor(private db: GraftDB) {}
+
+  async get(key: string): Promise<number> {
+    const row = await this.db.seqNumbers.get(key);
+    return row?.seq ?? 0;
+  }
+
+  async increment(key: string): Promise<number> {
+    const existing = await this.db.seqNumbers.get(key);
+    const newSeq = (existing?.seq ?? 0) + 1;
+    await this.db.seqNumbers.put({ key, seq: newSeq });
+    return newSeq;
+  }
+}
+
 // ─── Combined Store ─────────────────────────────────────────────
 
 export class DexieStore implements IStore {
@@ -577,6 +596,7 @@ export class DexieStore implements IStore {
   follows: IFollowStore;
   cache: ICacheStore;
   publishQueue: IPublishQueueStore;
+  seq: ISeqStore;
   llmQueue: ILLMQueueStore;
   corrections: ICorrectionStore;
   downloadQueue: IDownloadQueueStore;
@@ -593,6 +613,7 @@ export class DexieStore implements IStore {
     this.follows = new DexieFollowStore(this.db);
     this.cache = new DexieCacheStore(this.db);
     this.publishQueue = new DexiePublishQueueStore(this.db);
+    this.seq = new DexieSeqStore(this.db);
     this.llmQueue = new DexieLLMQueueStore(this.db);
     this.corrections = new DexieCorrectionStore(this.db);
     this.downloadQueue = new DexieDownloadQueueStore(this.db);

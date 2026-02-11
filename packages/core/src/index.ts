@@ -77,10 +77,20 @@ export {
   encode,
   decode,
   kdf,
+  concatBytes,
+  signDHTValue,
+  verifyDHTValue,
 } from './crypto.js';
 
 // IDs
 export { generateTreeId, generateNodeId, generateLinkId } from './ids.js';
+
+// Bencode
+export { benEncode, benDecode } from './bencode.js';
+
+// Resolver
+export type { IResolver, DHTPutParams, DHTGetResult } from './resolver.js';
+export { computeTarget } from './resolver.js';
 
 // Storage interfaces
 export type {
@@ -97,6 +107,7 @@ export type {
   ILLMQueueStore,
   ICorrectionStore,
   IDownloadQueueStore,
+  ISeqStore,
   ISeedStore,
   IStore,
 } from './storage.js';
