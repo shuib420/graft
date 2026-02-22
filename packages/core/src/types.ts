@@ -162,6 +162,8 @@ export interface SnipFile {
   size: number;
   sha256: ContentHash;
   role: FileRole;
+  /** Relative path to file on disk (app storage). Used for large files instead of blobs. */
+  storagePath?: string;
 }
 
 export interface SnipData {
