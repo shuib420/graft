@@ -1,17 +1,21 @@
 import { useState, useEffect } from 'preact/hooks';
 import type { TreeId, NodeId, Address } from '@kt/core';
-import { sendMessage } from '../../lib/messages';
-import type { CaptureReadyData } from '../../lib/messages';
-import { TreeList } from './components/TreeList';
-import { NodeDetail } from './components/NodeDetail';
-import { SetupScreen } from './components/SetupScreen';
-import { UnlockScreen } from './components/UnlockScreen';
-import { SaveSnipDialog } from './components/SaveSnipDialog';
-import { FollowSection } from './components/FollowSection';
-import { FollowDialog } from './components/FollowDialog';
-import { SeedStatus } from './components/SeedStatus';
-import { CachedTreeView } from './components/CachedTreeView';
-import { DebugPanel } from './components/DebugPanel';
+import {
+  useSendMessage,
+  usePlatformEvents,
+  TreeList,
+  NodeDetail,
+  SetupScreen,
+  UnlockScreen,
+  SaveSnipDialog,
+  FollowSection,
+  FollowDialog,
+  SeedStatus,
+  CachedTreeView,
+  DebugPanel,
+} from '@kt/ui';
+import type { CaptureReadyData } from '@kt/ui';
+import { getAndDrainLogs } from '../../lib/debug/log-interceptor';
 import { installLogInterceptor } from '../../lib/debug/log-interceptor';
 
 installLogInterceptor('sidepanel');
@@ -24,6 +28,8 @@ type View =
   | { type: 'cached-tree'; ownerAddress: Address; treeId: TreeId };
 
 export function App() {
+  const sendMessage = useSendMessage();
+  const events = usePlatformEvents();
   const [gate, setGate] = useState<Gate>('loading');
   const [view, setView] = useState<View>({ type: 'tree' });
   const [captureData, setCaptureData] = useState<CaptureReadyData | null>(null);
@@ -50,26 +56,26 @@ export function App() {
 
   // Listen for CAPTURE_READY from background
   useEffect(() => {
-    function onMessage(message: { type: string; data?: CaptureReadyData }) {
+    function onMessage(message: { type: string; data?: unknown }) {
       if (message.type === 'CAPTURE_READY' && message.data) {
-        setCaptureData(message.data);
+        setCaptureData(message.data as CaptureReadyData);
       }
     }
 
-    browser.runtime.onMessage.addListener(onMessage);
+    events.addMessageListener(onMessage);
     return () => {
-      browser.runtime.onMessage.removeListener(onMessage);
+      events.removeMessageListener(onMessage);
     };
-  }, []);
+  }, [events]);
 
   // Connect to P2P relay on unlock
   useEffect(() => {
     if (gate === 'ready') {
-      sendMessage('P2P_CONNECT', {}).catch((err) => {
+      sendMessage('P2P_CONNECT', {}).catch((err: unknown) => {
         console.warn('[sidepanel] P2P connect failed (relay may not be running):', err);
       });
     }
-  }, [gate]);
+  }, [gate, sendMessage]);
 
   if (gate === 'loading') {
     return (
@@ -120,7 +126,12 @@ export function App() {
       >
         {'\uD83D\uDC1B'}
       </button>
-      {showDebug && <DebugPanel onClose={() => setShowDebug(false)} />}
+      {showDebug && (
+        <DebugPanel
+          onClose={() => setShowDebug(false)}
+          getLocalLogs={getAndDrainLogs}
+        />
+      )}
     </>
   );
 

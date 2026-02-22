@@ -1,0 +1,52 @@
+/* Graft App — Responsive Shell Styles */
+
+/* App shell fills viewport */
+.app-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Mobile: full-screen content */
+.app-shell-mobile {
+  width: 100%;
+}
+
+/* Desktop: content centered with comfortable max-width */
+.app-shell-desktop {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  border-left: 1px solid var(--color-border);
+  border-right: 1px solid var(--color-border);
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Safe area insets for mobile (notch, navigation bar) */
+@supports (padding: env(safe-area-inset-top)) {
+  .app-shell-mobile {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+}
+
+/* Wider desktop layout (future: 3-column) */
+@media (min-width: 768px) {
+  .app-shell-desktop {
+    max-width: 520px;
+  }
+}
+
+@media (min-width: 1200px) {
+  .app-shell-desktop {
+    max-width: 560px;
+  }
+}

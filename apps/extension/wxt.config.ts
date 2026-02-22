@@ -22,6 +22,7 @@ export default defineConfig({
     resolve: {
       alias: {
         '@kt/core': resolve(__dirname, '../../packages/core/src'),
+        '@kt/ui': resolve(__dirname, '../../packages/ui/src'),
         // Node-only modules that WebTorrent's browser field stubs out
         'bittorrent-dht': resolve(__dirname, 'lib/empty-module.ts'),
         'bittorrent-lsd': resolve(__dirname, 'lib/empty-module.ts'),

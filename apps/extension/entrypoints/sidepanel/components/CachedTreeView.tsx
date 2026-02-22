@@ -48,7 +48,7 @@ function countSnips(nodes: Record<NodeId, Node>): number {
 
 export function CachedTreeView({ ownerAddress, treeId, onBack }: CachedTreeViewProps) {
   const [tree, setTree] = useState<Tree | null>(null);
-  const [meta, setMeta] = useState<CachedTree | null>(null);
+  const [_meta, setMeta] = useState<CachedTree | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<NodeId>>(new Set());

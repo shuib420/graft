@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nicedoc/tauri-schema/master/capabilities-schema.json",
+  "identifier": "default",
+  "description": "Default capabilities for the Graft app",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "shell:allow-open"
+  ]
+}
