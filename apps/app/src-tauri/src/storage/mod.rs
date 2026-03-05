@@ -288,6 +288,27 @@ fn sha256_hex(data: &[u8]) -> String {
     to_hex(&hasher.finalize())
 }
 
+/// Guess MIME type from file extension.
+fn mime_from_ext(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        Some("pdf") => "application/pdf",
+        Some("html") | Some("htm") => "text/html",
+        Some("txt") => "text/plain",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Database
 // ---------------------------------------------------------------------------
@@ -297,6 +318,14 @@ fn sha256_hex(data: &[u8]) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct FileStoreResult {
     pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Result of importing a file from device (no copy, just hash + register).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileImportResult {
     pub sha256: String,
     pub size: u64,
 }
@@ -1431,34 +1460,70 @@ impl Database {
         }
     }
 
-    /// Read a file from disk (by relative path) and return as base64 + mime type.
-    pub fn read_file(&self, relative_path: &str) -> StorageResult<BlobData> {
-        let abs_path = self.data_dir.join(relative_path);
+    /// Read a file from disk and return as base64 + mime type.
+    /// Accepts relative path (under data_dir) or absolute path.
+    pub fn read_file(&self, path: &str) -> StorageResult<BlobData> {
+        let abs_path = if std::path::Path::new(path).is_absolute() {
+            std::path::PathBuf::from(path)
+        } else {
+            self.data_dir.join(path)
+        };
+
         let data = std::fs::read(&abs_path).map_err(|e| {
-            StorageError::NotFound(format!("Failed to read file {}: {}", relative_path, e))
+            StorageError::NotFound(format!("Failed to read file {}: {}", path, e))
         })?;
 
-        // Guess MIME type from extension
-        let mime_type = match abs_path.extension().and_then(|e| e.to_str()) {
-            Some("jpg") | Some("jpeg") => "image/jpeg",
-            Some("png") => "image/png",
-            Some("gif") => "image/gif",
-            Some("webp") => "image/webp",
-            Some("svg") => "image/svg+xml",
-            Some("mp4") => "video/mp4",
-            Some("webm") => "video/webm",
-            Some("mov") => "video/quicktime",
-            Some("pdf") => "application/pdf",
-            Some("html") | Some("htm") => "text/html",
-            Some("txt") => "text/plain",
-            Some("json") => "application/json",
-            _ => "application/octet-stream",
-        };
+        let mime_type = mime_from_ext(&abs_path);
 
         Ok(BlobData {
             base64: BASE64.encode(&data),
             mime_type: mime_type.to_string(),
         })
+    }
+
+    /// Import a file from an absolute path on device.
+    /// Streams through the file with 8KB buffer to compute SHA-256.
+    /// Registers in blobs table with NULL data (file stays in place).
+    /// Returns { sha256, size }.
+    pub fn import_file(&self, source_path: &str, mime_type: &str) -> StorageResult<FileImportResult> {
+        use sha2::{Sha256, Digest};
+        use std::io::Read;
+
+        let path = std::path::Path::new(source_path);
+        if !path.exists() {
+            return Err(StorageError::NotFound(format!("File not found: {}", source_path)));
+        }
+
+        let mut file = std::fs::File::open(path).map_err(|e| {
+            StorageError::Other(format!("Failed to open file {}: {}", source_path, e))
+        })?;
+
+        let mut hasher = Sha256::new();
+        let mut size: u64 = 0;
+        let mut buffer = [0u8; 8192];
+
+        loop {
+            let bytes_read = file.read(&mut buffer).map_err(|e| {
+                StorageError::Other(format!("Failed to read file {}: {}", source_path, e))
+            })?;
+            if bytes_read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..bytes_read]);
+            size += bytes_read as u64;
+        }
+
+        let hash = format!("{:x}", hasher.finalize());
+
+        // Register in blobs table with NULL data — file stays on device
+        let _ = self.conn.execute(
+            "INSERT INTO blobs (sha256, data, mime_type, size, ref_count)
+             VALUES (?1, NULL, ?2, ?3, 1)
+             ON CONFLICT(sha256) DO UPDATE SET ref_count = ref_count + 1",
+            rusqlite::params![&hash, mime_type, size as i64],
+        );
+
+        Ok(FileImportResult { sha256: hash, size })
     }
 
     // -- Follows ---------------------------------------------------------

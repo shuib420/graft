@@ -254,7 +254,14 @@ export function NodeDetail({ treeId, nodeId, onBack, onNavigateToNode }: NodeDet
   }
 
   async function loadFileContent(file: SnipFile): Promise<{ base64: string; mimeType: string } | null> {
-    // Try storagePath first (file on disk), then sha256 blob
+    // Try contentUri first (original file on device), then storagePath, then blob
+    if (file.contentUri) {
+      try {
+        return await sendMessage('FILE_READ', { path: file.contentUri });
+      } catch {
+        // Fall through
+      }
+    }
     if (file.storagePath) {
       try {
         return await sendMessage('FILE_READ', { path: file.storagePath });

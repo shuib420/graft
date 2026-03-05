@@ -93,6 +93,13 @@ export function CachedTreeView({ ownerAddress, treeId, onBack }: CachedTreeViewP
   }, [selectedNode, tree]);
 
   async function loadFileContent(file: SnipFile): Promise<{ base64: string; mimeType: string } | null> {
+    if (file.contentUri) {
+      try {
+        return await sendMessage('FILE_READ', { path: file.contentUri });
+      } catch {
+        // Fall through
+      }
+    }
     if (file.storagePath) {
       try {
         return await sendMessage('FILE_READ', { path: file.storagePath });

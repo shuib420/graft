@@ -69,7 +69,8 @@ pub fn file_store(data: Value, state: State<'_, AppState>) -> Result<Value, Stri
     }))
 }
 
-/// Reads a file from disk by relative path. Returns { base64, mimeType }.
+/// Reads a file from disk. Accepts relative path (under data_dir) or absolute path.
+/// Returns { base64, mimeType }.
 #[tauri::command]
 pub fn file_read(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
     let path = data
@@ -83,5 +84,29 @@ pub fn file_read(data: Value, state: State<'_, AppState>) -> Result<Value, Strin
     Ok(json!({
         "base64": blob.base64,
         "mimeType": blob.mime_type,
+    }))
+}
+
+/// Import a file from an absolute path on device.
+/// Streams the file to compute SHA-256 without loading it all into memory.
+/// Registers the hash + metadata in blobs table (data = NULL, file stays in place).
+/// Returns { sha256, size }.
+#[tauri::command]
+pub fn file_import(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
+    let source_path = data
+        .get("sourcePath")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing 'sourcePath' field")?;
+    let mime_type = data
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing 'mimeType' field")?;
+
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let result = db.import_file(source_path, mime_type).map_err(|e| e.to_string())?;
+
+    Ok(json!({
+        "sha256": result.sha256,
+        "size": result.size,
     }))
 }

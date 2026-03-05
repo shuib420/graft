@@ -20,6 +20,7 @@ export interface DetectedInput {
   url?: string;
   text?: string;
   base64?: string;
+  filePath?: string;
   mimeType?: string;
   fileName?: string;
 }
@@ -70,23 +71,24 @@ function getExtFromFilename(name: string): string {
 export function detectInput(opts: {
   text?: string;
   base64?: string;
+  filePath?: string;
   mimeType?: string;
   fileName?: string;
 }): DetectedInput {
-  const { text, base64, mimeType, fileName } = opts;
+  const { text, base64, filePath, mimeType, fileName } = opts;
 
-  // Binary data with MIME type
-  if (base64 && mimeType) {
+  // File on device (from share intent) or binary data with MIME type
+  if ((filePath || base64) && mimeType) {
     if (mimeType.startsWith('image/')) {
-      return { type: 'image', base64, mimeType, fileName };
+      return { type: 'image', base64, filePath, mimeType, fileName };
     }
     if (mimeType.startsWith('video/')) {
-      return { type: 'video', base64, mimeType, fileName };
+      return { type: 'video', base64, filePath, mimeType, fileName };
     }
     if (mimeType === 'application/pdf') {
-      return { type: 'pdf', base64, mimeType, fileName };
+      return { type: 'pdf', base64, filePath, mimeType, fileName };
     }
-    return { type: 'file', base64, mimeType, fileName };
+    return { type: 'file', base64, filePath, mimeType, fileName };
   }
 
   // Text input — check for URL
@@ -136,14 +138,14 @@ async function processUrl(
     if (contentType.startsWith('image/')) {
       const blob = await response.arrayBuffer();
       const base64 = arrayBufferToBase64(blob);
-      return processImage(base64, contentType.split(';')[0], url.split('/').pop() || 'image', sendMessage, url);
+      return processImage({ base64 }, contentType.split(';')[0], url.split('/').pop() || 'image', sendMessage, url);
     }
 
     // PDF URL
     if (contentType.includes('application/pdf')) {
       const blob = await response.arrayBuffer();
       const base64 = arrayBufferToBase64(blob);
-      return processPdf(base64, 'application/pdf', url.split('/').pop() || 'document.pdf', sendMessage, url);
+      return processPdf({ base64 }, 'application/pdf', url.split('/').pop() || 'document.pdf', sendMessage, url);
     }
 
     // HTML — extract OG tags + Readability-style content
@@ -156,7 +158,7 @@ async function processUrl(
     const blob = await response.arrayBuffer();
     const base64 = arrayBufferToBase64(blob);
     const ext = getExtFromMime(contentType.split(';')[0]);
-    return processGenericFile(base64, contentType.split(';')[0], `download.${ext}`, sendMessage, url);
+    return processGenericFile({ base64 }, contentType.split(';')[0], `download.${ext}`, sendMessage, url);
   } catch {
     // Fetch failed — still store the URL as a bookmark-style snip
     const captureResult: CaptureResult = {
@@ -297,20 +299,32 @@ async function processVideoUrl(
   return { captureResult, snipData };
 }
 
-/** Process an image file: store on disk. */
+/** Process an image file. If filePath given, reference in place. Otherwise store from base64. */
 async function processImage(
-  base64: string,
+  input: { base64?: string; filePath?: string },
   mimeType: string,
   fileName: string,
   sendMessage: SendMessageFn,
   sourceUrl?: string,
 ): Promise<CaptureReadyData> {
-  const ext = getExtFromFilename(fileName) || getExtFromMime(mimeType);
-  const result = await sendMessage('FILE_STORE', {
-    base64,
-    mimeType,
-    extension: ext,
-  });
+  let sha256: string;
+  let size: number;
+  let storagePath: string | undefined;
+  let contentUri: string | undefined;
+
+  if (input.filePath) {
+    // File exists on device — just hash it, no copy
+    const result = await sendMessage('FILE_IMPORT', { sourcePath: input.filePath, mimeType });
+    sha256 = result.sha256;
+    size = result.size;
+    contentUri = input.filePath;
+  } else {
+    const ext = getExtFromFilename(fileName) || getExtFromMime(mimeType);
+    const result = await sendMessage('FILE_STORE', { base64: input.base64!, mimeType, extension: ext });
+    sha256 = result.sha256;
+    size = result.size;
+    storagePath = result.path;
+  }
 
   const domain = sourceUrl ? (() => {
     try { return new URL(sourceUrl).hostname.replace(/^www\./, ''); }
@@ -323,47 +337,51 @@ async function processImage(
   const captureResult: CaptureResult = {
     contentType: 'image',
     title,
-    source: {
-      url: sourceUrl || '',
-      domain,
-      capturedAt: now,
-      pageTitle: title,
-    },
+    source: { url: sourceUrl || '', domain, capturedAt: now, pageTitle: title },
     content: '',
     cleanText: title,
-    imageUrl: undefined,
   };
 
   const snipData: SnipData = {
     contentType: 'image',
     source: captureResult.source,
     files: [{
-      sha256: result.sha256,
-      mimeType,
-      size: result.size,
+      sha256, mimeType, size,
       role: 'media' as const,
-      path: result.path,
+      path: storagePath || '',
       filename: fileName || 'image',
-      storagePath: result.path,
+      storagePath,
+      contentUri,
     }],
   };
 
   return { captureResult, snipData };
 }
 
-/** Process a video file: store on disk. */
+/** Process a video file. If filePath given, reference in place. Otherwise store from base64. */
 async function processVideo(
-  base64: string,
+  input: { base64?: string; filePath?: string },
   mimeType: string,
   fileName: string,
   sendMessage: SendMessageFn,
 ): Promise<CaptureReadyData> {
-  const ext = getExtFromFilename(fileName) || getExtFromMime(mimeType);
-  const result = await sendMessage('FILE_STORE', {
-    base64,
-    mimeType,
-    extension: ext,
-  });
+  let sha256: string;
+  let size: number;
+  let storagePath: string | undefined;
+  let contentUri: string | undefined;
+
+  if (input.filePath) {
+    const result = await sendMessage('FILE_IMPORT', { sourcePath: input.filePath, mimeType });
+    sha256 = result.sha256;
+    size = result.size;
+    contentUri = input.filePath;
+  } else {
+    const ext = getExtFromFilename(fileName) || getExtFromMime(mimeType);
+    const result = await sendMessage('FILE_STORE', { base64: input.base64!, mimeType, extension: ext });
+    sha256 = result.sha256;
+    size = result.size;
+    storagePath = result.path;
+  }
 
   const now = Date.now();
   const title = fileName || 'Video';
@@ -371,12 +389,7 @@ async function processVideo(
   const captureResult: CaptureResult = {
     contentType: 'video',
     title,
-    source: {
-      url: '',
-      domain: '',
-      capturedAt: now,
-      pageTitle: title,
-    },
+    source: { url: '', domain: '', capturedAt: now, pageTitle: title },
     content: '',
     cleanText: title,
   };
@@ -385,32 +398,42 @@ async function processVideo(
     contentType: 'video',
     source: captureResult.source,
     files: [{
-      sha256: result.sha256,
-      mimeType,
-      size: result.size,
+      sha256, mimeType, size,
       role: 'media' as const,
-      path: result.path,
+      path: storagePath || '',
       filename: fileName || 'video',
-      storagePath: result.path,
+      storagePath,
+      contentUri,
     }],
   };
 
   return { captureResult, snipData };
 }
 
-/** Process a PDF file: store on disk. */
+/** Process a PDF file. If filePath given, reference in place. Otherwise store from base64. */
 async function processPdf(
-  base64: string,
+  input: { base64?: string; filePath?: string },
   mimeType: string,
   fileName: string,
   sendMessage: SendMessageFn,
   sourceUrl?: string,
 ): Promise<CaptureReadyData> {
-  const result = await sendMessage('FILE_STORE', {
-    base64,
-    mimeType,
-    extension: 'pdf',
-  });
+  let sha256: string;
+  let size: number;
+  let storagePath: string | undefined;
+  let contentUri: string | undefined;
+
+  if (input.filePath) {
+    const result = await sendMessage('FILE_IMPORT', { sourcePath: input.filePath, mimeType });
+    sha256 = result.sha256;
+    size = result.size;
+    contentUri = input.filePath;
+  } else {
+    const result = await sendMessage('FILE_STORE', { base64: input.base64!, mimeType, extension: 'pdf' });
+    sha256 = result.sha256;
+    size = result.size;
+    storagePath = result.path;
+  }
 
   const domain = sourceUrl ? (() => {
     try { return new URL(sourceUrl).hostname.replace(/^www\./, ''); }
@@ -422,12 +445,7 @@ async function processPdf(
   const captureResult: CaptureResult = {
     contentType: 'pdf',
     title,
-    source: {
-      url: sourceUrl || '',
-      domain,
-      capturedAt: now,
-      pageTitle: title,
-    },
+    source: { url: sourceUrl || '', domain, capturedAt: now, pageTitle: title },
     content: '',
     cleanText: title,
   };
@@ -436,33 +454,43 @@ async function processPdf(
     contentType: 'pdf',
     source: captureResult.source,
     files: [{
-      sha256: result.sha256,
-      mimeType,
-      size: result.size,
+      sha256, mimeType, size,
       role: 'primary' as const,
-      path: result.path,
+      path: storagePath || '',
       filename: fileName || 'document.pdf',
-      storagePath: result.path,
+      storagePath,
+      contentUri,
     }],
   };
 
   return { captureResult, snipData };
 }
 
-/** Process a generic file: store on disk. */
+/** Process a generic file. If filePath given, reference in place. Otherwise store from base64. */
 async function processGenericFile(
-  base64: string,
+  input: { base64?: string; filePath?: string },
   mimeType: string,
   fileName: string,
   sendMessage: SendMessageFn,
   sourceUrl?: string,
 ): Promise<CaptureReadyData> {
-  const ext = getExtFromFilename(fileName) || getExtFromMime(mimeType);
-  const result = await sendMessage('FILE_STORE', {
-    base64,
-    mimeType,
-    extension: ext,
-  });
+  let sha256: string;
+  let size: number;
+  let storagePath: string | undefined;
+  let contentUri: string | undefined;
+
+  if (input.filePath) {
+    const result = await sendMessage('FILE_IMPORT', { sourcePath: input.filePath, mimeType });
+    sha256 = result.sha256;
+    size = result.size;
+    contentUri = input.filePath;
+  } else {
+    const ext = getExtFromFilename(fileName) || getExtFromMime(mimeType);
+    const result = await sendMessage('FILE_STORE', { base64: input.base64!, mimeType, extension: ext });
+    sha256 = result.sha256;
+    size = result.size;
+    storagePath = result.path;
+  }
 
   const now = Date.now();
   const title = fileName || 'File';
@@ -470,12 +498,7 @@ async function processGenericFile(
   const captureResult: CaptureResult = {
     contentType: 'file',
     title,
-    source: {
-      url: sourceUrl || '',
-      domain: '',
-      capturedAt: now,
-      pageTitle: title,
-    },
+    source: { url: sourceUrl || '', domain: '', capturedAt: now, pageTitle: title },
     content: '',
     cleanText: title,
   };
@@ -484,13 +507,12 @@ async function processGenericFile(
     contentType: 'file',
     source: captureResult.source,
     files: [{
-      sha256: result.sha256,
-      mimeType,
-      size: result.size,
+      sha256, mimeType, size,
       role: 'primary' as const,
-      path: result.path,
+      path: storagePath || '',
       filename: fileName || 'file',
-      storagePath: result.path,
+      storagePath,
+      contentUri,
     }],
   };
 
@@ -552,25 +574,18 @@ export async function processContent(
   input: DetectedInput,
   sendMessage: SendMessageFn,
 ): Promise<CaptureReadyData> {
+  const fileInput = { base64: input.base64, filePath: input.filePath };
   switch (input.type) {
     case 'url':
       return processUrl(input.url!, input.text, sendMessage);
     case 'image':
-      return processImage(
-        input.base64!, input.mimeType!, input.fileName || 'image', sendMessage,
-      );
+      return processImage(fileInput, input.mimeType!, input.fileName || 'image', sendMessage);
     case 'video':
-      return processVideo(
-        input.base64!, input.mimeType!, input.fileName || 'video', sendMessage,
-      );
+      return processVideo(fileInput, input.mimeType!, input.fileName || 'video', sendMessage);
     case 'pdf':
-      return processPdf(
-        input.base64!, input.mimeType!, input.fileName || 'document.pdf', sendMessage,
-      );
+      return processPdf(fileInput, input.mimeType!, input.fileName || 'document.pdf', sendMessage);
     case 'file':
-      return processGenericFile(
-        input.base64!, input.mimeType!, input.fileName || 'file', sendMessage,
-      );
+      return processGenericFile(fileInput, input.mimeType!, input.fileName || 'file', sendMessage);
     case 'note':
       return processNote(input.text || '', sendMessage);
   }

@@ -55,6 +55,7 @@ pub fn run() {
             commands::blobs::blob_put,
             commands::blobs::file_store,
             commands::blobs::file_read,
+            commands::blobs::file_import,
             // Follows
             commands::follows::follow_list,
             commands::follows::follow_add,

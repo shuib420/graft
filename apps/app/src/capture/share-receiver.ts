@@ -8,7 +8,7 @@ import { detectInput, processContent } from './content-processor';
 
 interface SharePayload {
   text?: string;
-  base64?: string;
+  filePath?: string;
   mimeType?: string;
   fileName?: string;
   size?: number;
@@ -29,7 +29,7 @@ async function handleSharePayload(payload: SharePayload) {
   try {
     const input = detectInput({
       text: payload.text,
-      base64: payload.base64,
+      filePath: payload.filePath,
       mimeType: payload.mimeType,
       fileName: payload.fileName,
     });

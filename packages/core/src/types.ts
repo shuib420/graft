@@ -162,8 +162,10 @@ export interface SnipFile {
   size: number;
   sha256: ContentHash;
   role: FileRole;
-  /** Relative path to file on disk (app storage). Used for large files instead of blobs. */
+  /** Relative path to file on disk (app storage). Used for copied/downloaded files. */
   storagePath?: string;
+  /** Absolute path to original file on device. File stays in place, no copy. */
+  contentUri?: string;
 }
 
 export interface SnipData {

@@ -145,6 +145,7 @@ export type MessageType =
   // Files
   | 'FILE_STORE'
   | 'FILE_READ'
+  | 'FILE_IMPORT'
   // Identity
   | 'IDENTITY_STATUS'
   | 'IDENTITY_SETUP'
@@ -279,6 +280,10 @@ export interface MessageMap {
   FILE_READ: {
     req: { path: string };
     res: { base64: string; mimeType: string };
+  };
+  FILE_IMPORT: {
+    req: { sourcePath: string; mimeType: string };
+    res: { sha256: string; size: number };
   };
   CAPTURE_SELECTION: { req: Record<string, never>; res: CaptureResult | null };
   CAPTURE_IMAGE: { req: { src: string; alt?: string }; res: CaptureResult };
